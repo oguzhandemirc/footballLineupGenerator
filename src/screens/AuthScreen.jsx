@@ -2,7 +2,7 @@ import { motion } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../api/AuthContext';
 import { api } from '../api/client';
-import { StadiumScene } from '../components/art';
+import { LoginHero } from '../components/LoginHero';
 import { Button, Field, Icon, Segmented } from '../components/ui';
 import { fmtRemaining } from '../lib/format';
 
@@ -42,17 +42,16 @@ export function AuthScreen({ inviteCode }) {
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-6xl flex-col lg:grid lg:grid-cols-2 lg:items-center lg:gap-10 lg:px-8">
-      <div className="relative">
-        <StadiumScene className="mx-auto block w-full max-w-xl" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-ink-950 lg:hidden" />
+      <div className="relative lg:py-8">
+        <LoginHero />
       </div>
 
       <div className="relative z-10 -mt-6 px-4 pb-10 sm:px-6 lg:mt-0">
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }}>
-          <p className="display-kicker">Halı saha grubun için</p>
-          <h1 className="display-xl">Kadrom</h1>
-          <p className="mt-3 max-w-sm text-ink-300">
-            Kim geliyor, takımlar nasıl dengelenir, geçen hafta kim kazandı: hepsi tek yerde.
+        {/* Marka sol taraftaki videoda; burada yalnız formun ne yaptığı yazar. */}
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3, duration: 0.6 }}>
+          <h1 className="sr-only">Kadrom</h1>
+          <p className="text-center font-display text-4xl font-extrabold uppercase leading-none sm:text-5xl">
+            {mode === 'register' ? 'Kadroya katıl' : 'Sahaya dön'}
           </p>
         </motion.div>
 
