@@ -1,41 +1,52 @@
-// tailwind.config.js
-module.exports = {
-  content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{js,jsx}'],
   theme: {
     extend: {
-      backgroundImage: {
-        "login-bg": "url('/src/assets/bgregister.webp')",
-      },
       colors: {
-        blue: {
-          500: "#3b82f6",
-          600: "#2563eb",
+        ink: {
+          950: '#070708',
+          900: '#0E0E10',
+          850: '#131316',
+          800: '#18181B',
+          700: '#222226',
+          600: '#2E2E33',
+          500: '#45454C',
+          400: '#6B6B73',
+          300: '#9A9AA2',
+          200: '#C9C9CC',
+          100: '#EDEDEA',
         },
-        red: {
-          500: "#ef4444",
-          600: "#dc2626",
+        lime: {
+          300: '#E2FF7A',
+          400: '#D2FF3C',
+          500: '#BDF01E',
+          600: '#93BD0F',
+          900: '#2B3606',
         },
-        green: {
-          500: "#10B981", // Futbol sahasi yesili
-          700: "#047857", // Arka plan yesili
-        },
+        paper: '#F4F4F0',
+        live: '#FF4141',
       },
-      width: {
-        80: "20rem", // 320px
-        96: "24rem", // 384px
+      fontFamily: {
+        display: ['"Barlow Condensed"', 'system-ui', 'sans-serif'],
+        sans: ['Barlow', 'system-ui', 'sans-serif'],
       },
-      height: {
-        100: "25rem", // 400px
-        120: "30rem", // 480px
-      },
-      animation: {
-        "fade-in": "fadeIn 1s ease-in-out",
+      borderRadius: {
+        '4xl': '2rem',
       },
       keyframes: {
-        fadeIn: {
-          "0%": { opacity: 0 },
-          "100%": { opacity: 1 },
+        'live-pulse': {
+          '0%, 100%': { opacity: '1' },
+          '50%': { opacity: '0.35' },
         },
+        'sweep': {
+          '0%': { transform: 'translateX(-120%)' },
+          '100%': { transform: 'translateX(120%)' },
+        },
+      },
+      animation: {
+        'live-pulse': 'live-pulse 1.4s ease-in-out infinite',
+        sweep: 'sweep 1.6s ease-in-out infinite',
       },
     },
   },

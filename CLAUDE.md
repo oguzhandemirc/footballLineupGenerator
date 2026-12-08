@@ -1,0 +1,73 @@
+# CLAUDE.md
+
+**Kadrom**: halı saha grupları için haftalık maç uygulaması. Davet koduyla gruba katılım, "geliyorum" bildirimi, dengeli takım kurma (kura), sürükle-bırak saha, skor/gol girişi, maç sonrası karşılıklı puanlama, geçmiş ve lig tablosu.
+
+2024'te Claude Code öncesi yazılan sürüm (`Drag&Drop` branch'i, ölü `api.kadrom.com.tr` sunucusuna bağlıydı) Aralık 2026'da baştan yazıldı: sunucu bu repoda (`server/`), veritabanı PostgreSQL.
+
+## Komutlar
+
+Paket yöneticisi **pnpm**. Node ≥ 20. Yerelde PostgreSQL gerekir (Homebrew `postgresql@16`).
+
+| İş | Komut |
+|---|---|
+| Kurulum | `pnpm install` |
+| Veritabanı oluştur | `createdb kadrom && createdb kadrom_test` |
+| Şemayı uygula | `pnpm migrate` |
+| Geliştirme (API :8787 + Vite :5173) | `pnpm dev` |
+| Örnek veri (API açıkken) | `node scripts/seed-demo.js` → giriş `kaptan` / `kadrom123` |
+| Test (birim + uçtan uca API) | `pnpm test` |
+| Lint | `pnpm lint` |
+| Üretim | `pnpm build && pnpm start` (sunucu `dist/`'i de sunar) |
+
+Ortam değişkenleri `.env.example` içinde. `DATABASE_URL` yoksa `postgres://localhost/kadrom`; testler `TEST_DATABASE_URL` (varsayılan `kadrom_test`) kullanır ve **her çalıştırmada o veritabanının şemasını siler**.
+
+## Yapı
+
+```
+server/
+  index.js        giriş: migrate + HTTP sunucusu
+  app.js          istek işleme, hata → JSON, statik dosya
+  routes.js       tüm API uçları + grup görünümü (groupView)
+  db.js           pg Pool, migrate(), tx()
+  hub.js          canlı güncelleme: Postgres LISTEN/NOTIFY → SSE
+  invites.js      davet kodu durum/süre kuralları (saf)
+  stats.js        lig tablosu, maçın oyuncusu, en iyi ikili (saf)
+  security.js     scrypt şifre, oturum belirteci, davet kodu, hız sınırı
+  validate.js     girdi doğrulama (Türkçe hata mesajları)
+  migrations/     sıralı .sql dosyaları (schema_migrations tablosu izler)
+src/
+  api/            fetch istemcisi, AuthContext, useGroup (SSE ile canlı grup verisi)
+  lib/            balance.js (kura algoritması), lineup.js (diziliş/takas), share.js, format.js, teamNames.js
+  components/     PlayerCard (FIFA kartı), Pitch (dnd-kit saha), match.jsx (bilet, skor, form), art.jsx (SVG sahneler), ui/
+  screens/        AuthScreen, HomeScreen, InviteScreen, GroupScreen + tabs/ (Maç, Kadro, Geçmiş, Tablo, Grup)
+scripts/          dev.js, migrate.js, seed-demo.js
+```
+
+## İş kuralları (değiştirirken testleri de güncelle)
+
+- **Yetki:** grup kurucusu = sahip (ayrılamaz, grubu silebilir). `admin` oyuncu/maç/kadro/davet yönetir; `member` yalnız kendi katılımını ve puanlamasını yapar.
+- **Puan gizliliği:** oyuncu puanları (1-99) yalnız yöneticiye gider; `groups.show_scores` açıksa herkese. Puan gizliyken arayüz herkese aynı kartı gösterir (kart bandı puanı ele vermesin).
+- **Davet kodu:** 6 karakter, karışan harfler yok (`CODE_ALPHABET`). Süre 5 dk – 90 gün, isteğe bağlı kullanım sınırı, iptal edilebilir. Zaten üye olan tekrar katılınca hak harcanmaz. Önizleme ve katılım IP başına hız sınırlı.
+- **Maç:** grupta aynı anda tek `open` maç (unique index). Kontenjanı aşan "geliyorum"lar `responded_at` sırasıyla yedek. Takım adları/renkleri bir önceki maçtan devralınır, her hafta değiştirilebilir.
+- **Kura (`src/lib/balance.js`):** ≤22 oyuncuda tüm bölünmeler denenir (kesin en iyi), fazlasında yerel arama. Maliyet: puan farkı + kaleci dağılımı + defans/hücum dağılımı + yıldız dağılımı (std sapma farkı) + "aynı/ayrı takım" kuralı ihlali. En iyiye yakın çözümler arasından seçilir; `avoidKey` ile "Tekrar kar" aynı bölünmeyi vermez.
+- **Sonuç:** gollerin toplamı takım skorunu aşamaz. Sonuç girilince maç `played` olur.
+- **Puanlama:** yalnız o maçta oynayanlar, 7 gün içinde, başkasına 1-10. Kendine puan veremez (sunucu + DB `CHECK`). Arayüz yalnız ortalamayı gösterir. Maçın oyuncusu = en az 2 oy almış en yüksek ortalama.
+- **Oyuncu silme = arşivleme:** geçmiş maçlarda adı kalır.
+
+## Kodlama kuralları
+
+- Arayüz metinleri Türkçe, cümle düzeninde; hata mesajları ne olduğunu ve ne yapılacağını söyler.
+- Görsel dil: siyah zemin (`ink-*`), lime vurgu (`lime-400`), Barlow Condensed büyük başlıklar (`.display-xl`, `.display-kicker`), hap düğmeler. Renkler `tailwind.config.js` içinde; yeni renk uydurma.
+- Oyuncular sahada FIFA kartı (`src/assets/*.webp`, puan bandına göre; pembe = maçın oyuncusu). Kulüp logosu kullanılmaz, takım rozeti yelek rengidir.
+- `src/lib` dosyaları hem tarayıcıda hem Node'da (seed betiği) çalışır: yerel importlarda `.js` uzantısını yaz.
+- Hook'ları döngüde çağırma; her sürüklenebilir/bırakılabilir öğe kendi bileşeni (`Pitch.jsx` → `Slot`).
+- Her mutasyon `routes.js` içinde `mutate()` ile yapılır: işlem + `hub.bump()` (sürüm artışı ve NOTIFY) + güncel görünüm döner.
+- Şema değişikliği = yeni `server/migrations/00N_*.sql`; eskiyi düzenleme.
+- Commit mesajları İngilizce, conventional commit.
+- Bash içinde heredoc ile betik yazma; Write aracıyla dosyaya yaz, tek satırla çalıştır.
+
+## Değişiklikten sonra doğrulama
+
+1. `pnpm lint` ve `pnpm test` temiz olmalı.
+2. `pnpm build`.
+3. Arayüz değiştiyse `pnpm dev` + `node scripts/seed-demo.js` ile telefon genişliğinde (390 px) ve masaüstünde bak; sahada dokunarak takas ve sürükle-bırakı dene, üye hesabıyla (`emre` / `kadrom123`) puanların gizli olduğunu kontrol et.

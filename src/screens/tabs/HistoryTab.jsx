@@ -1,0 +1,273 @@
+import { motion } from 'framer-motion';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api } from '../../api/client';
+import { EmptyGoal, TrophyArt } from '../../components/art';
+import { ScoreHero } from '../../components/match';
+import { Pitch } from '../../components/Pitch';
+import { Button, Empty, Icon, Segmented, Sheet, Spinner, TeamBadge, useToast } from '../../components/ui';
+import { fmtDateShort, fmtDay, fmtRemaining, fmtWeekday } from '../../lib/format';
+
+export function HistoryTab({ group, openMatch }) {
+  const [state, setState] = useState({ loading: true, matches: [], hasMore: false });
+  const byId = useMemo(() => {
+    const m = {};
+    for (const p of group.archivedPlayers ?? []) m[p.id] = p.name;
+    for (const p of group.players) m[p.id] = p.name;
+    return m;
+  }, [group]);
+
+  const load = useCallback(
+    async (before) => {
+      const out = await api(`/groups/${group.id}/matches${before ? `?before=${before}` : ''}`);
+      setState((s) => ({
+        loading: false,
+        matches: before ? [...s.matches, ...out.matches] : out.matches,
+        hasMore: out.hasMore,
+      }));
+    },
+    [group.id],
+  );
+
+  // Grup her değiştiğinde (yeni sonuç girildi vb.) listeyi tazele.
+  useEffect(() => {
+    load().catch(() => setState((s) => ({ ...s, loading: false })));
+  }, [load, group.version]);
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6">
+      <div>
+        <p className="display-kicker">Geçmiş</p>
+        <h1 className="display-xl">Maçlar</h1>
+      </div>
+      {state.loading ? (
+        <div className="grid h-40 place-items-center text-lime-400">
+          <Spinner size={32} />
+        </div>
+      ) : state.matches.length === 0 ? (
+        <Empty art={<EmptyGoal />} title="Henüz maç oynanmadı">
+          İlk maçın sonucunu girdiğinde skor, kadro ve maçın oyuncusu burada birikecek.
+        </Empty>
+      ) : (
+        <ul className="space-y-3">
+          {state.matches.map((m, i) => {
+            const winner = m.scoreA === m.scoreB ? null : m.scoreA > m.scoreB ? 0 : 1;
+            return (
+              <motion.li key={m.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i, 8) * 0.04 }}>
+                <button
+                  type="button"
+                  onClick={() => openMatch(m.id)}
+                  className="w-full rounded-4xl bg-ink-900 p-4 text-left transition-colors hover:bg-ink-800"
+                >
+                  <div className="mb-3 flex items-center justify-between text-xs text-ink-400">
+                    <span className="flex items-center gap-1.5">
+                      <Icon name="calendar" size={14} />
+                      {fmtDay(m.playedAt)} {fmtWeekday(m.playedAt)}
+                      {m.place ? `, ${m.place}` : ''}
+                    </span>
+                    <span>{m.playerCount} oyuncu</span>
+                  </div>
+                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+                    {m.teams.map((t, ti) => (
+                      <div
+                        key={ti}
+                        className={`flex min-w-0 items-center gap-2 ${ti === 1 ? 'order-3 flex-row-reverse text-right' : ''} ${
+                          winner !== null && winner !== ti ? 'opacity-50' : ''
+                        }`}
+                      >
+                        <TeamBadge color={t.color} name={t.name} size={34} />
+                        <span className="truncate font-display text-lg font-extrabold uppercase leading-none">{t.name}</span>
+                      </div>
+                    ))}
+                    <span className="order-2 font-display text-4xl font-extrabold leading-none">
+                      {m.scoreA}:{m.scoreB}
+                    </span>
+                  </div>
+                  {m.mvp && (
+                    <p className="mt-3 flex items-center gap-1.5 text-sm font-semibold text-lime-400">
+                      <Icon name="crown" size={16} />
+                      Maçın oyuncusu: {byId[m.mvp] ?? '?'}
+                    </p>
+                  )}
+                </button>
+              </motion.li>
+            );
+          })}
+        </ul>
+      )}
+      {state.hasMore && (
+        <Button
+          variant="ghost"
+          className="w-full"
+          onClick={() => load(state.matches[state.matches.length - 1].playedAt)}
+        >
+          Daha eski maçlar
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Maç detayı: skor, o maçın kadrosu (salt okunur saha), puanlama. */
+export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
+  const toast = useToast();
+  const [m, setM] = useState(null);
+  const [tab, setTab] = useState('saha');
+  const [draft, setDraft] = useState({});
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!matchId) return;
+    let alive = true;
+    api(`/groups/${groupId}/matches/${matchId}`)
+      .then((d) => {
+        if (!alive) return;
+        setM(d);
+        setDraft(d.myRatings ?? {});
+        if (d.canRate && Object.keys(d.myRatings ?? {}).length < d.playerCount - 1) setTab('puanla');
+      })
+      .catch((e) => {
+        toast(e.message, { tone: 'error' });
+        onClose();
+      });
+    return () => {
+      alive = false;
+    };
+  }, [groupId, matchId, version, toast, onClose]);
+
+  useEffect(() => {
+    if (!matchId) {
+      setM(null);
+      setTab('saha');
+    }
+  }, [matchId]);
+
+  const playersById = useMemo(() => Object.fromEntries((m?.players ?? []).map((p) => [p.id, p])), [m]);
+  const ranking = useMemo(() => {
+    if (!m) return [];
+    return Object.entries(m.ratings ?? {})
+      .map(([pid, r]) => ({ pid, ...r }))
+      .sort((a, b) => b.avg - a.avg || b.count - a.count);
+  }, [m]);
+
+  return (
+    <Sheet open={Boolean(matchId)} onClose={onClose} kicker={m ? fmtDateShort(m.playedAt ?? m.startsAt) : 'Maç'} title="Maç özeti" wide>
+      {!m ? (
+        <div className="grid h-60 place-items-center text-lime-400">
+          <Spinner size={32} />
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <ScoreHero teams={m.teams} scoreA={m.scoreA} scoreB={m.scoreB}>
+            {m.mvp && (
+              <div className="flex items-center justify-center gap-3 rounded-3xl bg-ink-800 p-3">
+                <TrophyArt className="h-12 w-12" />
+                <div>
+                  <p className="text-xs text-ink-400">Maçın oyuncusu</p>
+                  <p className="font-display text-2xl font-extrabold uppercase leading-none text-lime-400">
+                    {playersById[m.mvp]?.name}
+                  </p>
+                </div>
+              </div>
+            )}
+          </ScoreHero>
+
+          <Segmented
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'saha', label: 'Kadro' },
+              { value: 'puanlar', label: 'Puanlar' },
+              ...(m.canRate ? [{ value: 'puanla', label: 'Puanla' }] : []),
+            ]}
+          />
+
+          {tab === 'saha' && (
+            <Pitch lineup={m.lineup} playersById={playersById} mvpId={m.mvp} goals={m.goals} drawKey={`detail-${m.id}`} />
+          )}
+
+          {tab === 'puanlar' &&
+            (ranking.length === 0 ? (
+              <p className="rounded-3xl bg-ink-800 p-4 text-sm text-ink-300">
+                Henüz kimse puan vermedi. Oynayanlar maçtan sonraki 7 gün içinde birbirini puanlayabilir.
+              </p>
+            ) : (
+              <ol className="space-y-2">
+                {ranking.map((r, i) => (
+                  <motion.li
+                    key={r.pid}
+                    initial={{ opacity: 0, x: -10 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ delay: i * 0.03 }}
+                    className={`flex items-center gap-3 rounded-3xl px-4 py-3 ${i === 0 && r.pid === m.mvp ? 'bg-lime-400 text-ink-950' : 'bg-ink-800'}`}
+                  >
+                    <span className="w-6 font-display text-xl font-extrabold">{i + 1}</span>
+                    <span className="flex-1 font-medium">{playersById[r.pid]?.name}</span>
+                    {m.goals[r.pid] ? <span className="text-sm">{'⚽'.repeat(Math.min(3, m.goals[r.pid]))}</span> : null}
+                    <span className="font-display text-2xl font-extrabold">{r.avg.toLocaleString('tr-TR')}</span>
+                    <span className="w-10 text-right text-xs opacity-60">{r.count} oy</span>
+                  </motion.li>
+                ))}
+              </ol>
+            ))}
+
+          {tab === 'puanla' && m.canRate && (
+            <div className="space-y-4">
+              <p className="text-sm text-ink-300">
+                Bu maçta oynayan herkese 1 ile 10 arasında puan ver. Kendine puan veremezsin; verdiğin puanları kimse
+                tek tek göremez, yalnız ortalama görünür. Süre: {fmtRemaining(m.rateUntil)}.
+              </p>
+              <ul className="space-y-3">
+                {m.players
+                  .filter((p) => p.id !== m.myPlayerId) // kendine puan veremezsin
+                  .map((p) => (
+                    <li key={p.id} className="rounded-3xl bg-ink-800 p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium">{p.name}</span>
+                        <span className="font-display text-2xl font-extrabold text-lime-400">{draft[p.id] ?? '–'}</span>
+                      </div>
+                      <div className="mt-2 grid grid-cols-10 gap-1">
+                        {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                          <motion.button
+                            key={n}
+                            type="button"
+                            whileTap={{ scale: 0.85 }}
+                            aria-label={`${p.name}: ${n}`}
+                            aria-pressed={draft[p.id] === n}
+                            onClick={() => setDraft((d) => ({ ...d, [p.id]: n }))}
+                            className={`h-9 rounded-xl text-sm font-bold ${
+                              (draft[p.id] ?? 0) >= n ? 'bg-lime-400 text-ink-950' : 'bg-ink-700 text-ink-300'
+                            }`}
+                          >
+                            {n}
+                          </motion.button>
+                        ))}
+                      </div>
+                    </li>
+                  ))}
+              </ul>
+              <Button
+                size="lg"
+                className="w-full"
+                icon="star"
+                loading={busy}
+                disabled={!Object.keys(draft).length}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await run('PUT', `/matches/${m.id}/ratings`, { ratings: draft });
+                    toast('Puanların kaydedildi');
+                    setTab('puanlar');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Puanları gönder
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Sheet>
+  );
+}

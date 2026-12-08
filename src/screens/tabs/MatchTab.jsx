@@ -1,0 +1,833 @@
+import { AnimatePresence, motion } from 'framer-motion';
+import { useMemo, useState } from 'react';
+import { DrawOverlay, EmptyGoal } from '../../components/art';
+import { MatchTicket, ScoreHero, TeamCompare } from '../../components/match';
+import { Pitch } from '../../components/Pitch';
+import { Button, Empty, Field, Icon, IconButton, Segmented, Sheet, TeamBadge, useToast } from '../../components/ui';
+import { balanceTeams } from '../../lib/balance';
+import { BIB_COLORS, ROWS } from '../../lib/constants';
+import { fmtKickoff, fmtNum, fromLocalInput, toLocalInput } from '../../lib/format';
+import { arrangeTeam, balanceVerdict, swapSlots } from '../../lib/lineup';
+import { lineupText } from '../../lib/share';
+import { randomTeamName } from '../../lib/teamNames';
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function MatchTab({ group, run, setGroup, playersById, openMatch }) {
+  const toast = useToast();
+  const { me, match } = group;
+  const [sheet, setSheet] = useState(null);
+  const [drawing, setDrawing] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [view, setView] = useState('saha');
+
+  const att = useMemo(() => {
+    if (!match) return null;
+    const going = match.attendance.filter((a) => a.going).sort((x, y) => x.respondedAt - y.respondedAt);
+    const squad = going.slice(0, match.capacity).map((a) => a.playerId);
+    const bench = going.slice(match.capacity).map((a) => a.playerId);
+    const notGoing = match.attendance.filter((a) => !a.going).map((a) => a.playerId);
+    const answered = new Set(match.attendance.map((a) => a.playerId));
+    const silent = group.players.filter((p) => !answered.has(p.id)).map((p) => p.id);
+    return { squad, bench, notGoing, silent, goingCount: going.length };
+  }, [match, group.players]);
+
+  if (!match) {
+    return (
+      <NoMatch
+        group={group}
+        onCreate={() => setSheet('new')}
+        openMatch={openMatch}
+        sheet={sheet}
+        setSheet={setSheet}
+        run={run}
+      />
+    );
+  }
+
+  const myStatus = me.playerId ? match.attendance.find((a) => a.playerId === me.playerId) : null;
+  const mySquadIndex = me.playerId ? att.squad.indexOf(me.playerId) : -1;
+  const myBenchIndex = me.playerId ? att.bench.indexOf(me.playerId) : -1;
+
+  async function rsvp(playerId, going) {
+    await run('PUT', `/matches/${match.id}/attendance/${playerId}`, { going });
+    if (playerId === me.playerId) {
+      navigator.vibrate?.(10);
+      toast(going === true ? 'Görüşürüz sahada' : going === false ? 'Gelemiyorsun, kaydettik' : 'Cevabın silindi');
+    }
+  }
+
+  async function saveLineup(teams, meta) {
+    await run('PUT', `/matches/${match.id}/lineup`, { lineup: { teams, meta } });
+  }
+
+  async function draw() {
+    const squad = att.squad.map((id) => playersById[id]).filter(Boolean);
+    if (squad.length < 4) {
+      toast('Takım kurmak için en az 4 kişinin "geliyorum" demesi gerekiyor', { tone: 'error' });
+      return;
+    }
+    if (match.lineup) setHistory((h) => [...h.slice(-9), match.lineup]);
+    setDrawing(true);
+    const started = Date.now();
+    try {
+      const result = balanceTeams(squad, { rules: group.rules ?? [], avoidKey: match.lineup?.meta?.key });
+      const teams = match.teams.map((t, i) => ({
+        ...t,
+        slots: arrangeTeam(i === 0 ? result.teamA : result.teamB),
+      }));
+      await saveLineup(teams, {
+        exact: result.exact,
+        scoreDiff: result.scoreDiff,
+        alternatives: result.alternatives,
+        key: result.key,
+        brokenRules: result.brokenRules.length,
+      });
+      await wait(Math.max(0, 1300 - (Date.now() - started)));
+      if (result.brokenRules.length) {
+        toast(`${result.brokenRules.length} kurala uyulamadı: kurallar birbiriyle çelişiyor`, { tone: 'error', ms: 4000 });
+      }
+    } finally {
+      setDrawing(false);
+    }
+  }
+
+  async function swap(a, b) {
+    const next = swapSlots(match.lineup, a, b);
+    if (next === match.lineup) return;
+    setHistory((h) => [...h.slice(-9), match.lineup]);
+    // İyimser güncelleme: kart hemen yer değiştirsin, sunucu arkadan onaylasın.
+    setGroup((g) => ({ ...g, match: { ...g.match, lineup: next } }));
+    await saveLineup(next.teams, { ...match.lineup.meta, keepDraw: true });
+  }
+
+  async function undo() {
+    const prev = history[history.length - 1];
+    if (!prev) return;
+    setHistory((h) => h.slice(0, -1));
+    setGroup((g) => ({ ...g, match: { ...g.match, lineup: prev } }));
+    await saveLineup(prev.teams, { ...prev.meta, keepDraw: true });
+  }
+
+  async function share() {
+    const text = lineupText(match.lineup, playersById, {
+      title: `${fmtKickoff(match.startsAt)}${match.place ? `, ${match.place}` : ''}`,
+    });
+    try {
+      if (navigator.share) {
+        await navigator.share({ text });
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      toast('Kadro kopyalandı, gruba yapıştırabilirsin');
+    } catch (e) {
+      if (e?.name !== 'AbortError') toast('Kopyalanamadı. Metni elle seçip kopyala.', { tone: 'error' });
+    }
+  }
+
+  const lineup = match.lineup;
+  const canSeeScores = group.canSeeScores;
+
+  return (
+    <div className="grid gap-8 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)] lg:items-start">
+      <section className="space-y-5">
+        {group.pendingRating && <RatingBanner pending={group.pendingRating} onOpen={() => openMatch(group.pendingRating.matchId)} />}
+
+        <div>
+          <p className="display-kicker">Bu haftanın</p>
+          <h1 className="display-xl">Maçı</h1>
+        </div>
+
+        <MatchTicket
+          teams={match.teams}
+          startsAt={match.startsAt}
+          place={match.place}
+          going={att.goingCount}
+          capacity={match.capacity}
+          onClick={me.isAdmin ? () => setSheet('edit') : undefined}
+        />
+
+        {me.playerId ? (
+          <div className="rounded-4xl bg-ink-900 p-4">
+            <p className="px-1 text-sm text-ink-300">
+              {myStatus?.going
+                ? mySquadIndex >= 0
+                  ? `Kadrodasın: ${mySquadIndex + 1}. sıradasın.`
+                  : `Yedektesin: ${myBenchIndex + 1}. sıradasın. Biri vazgeçerse kadroya girersin.`
+                : myStatus
+                  ? 'Bu hafta gelemiyorsun.'
+                  : 'Bu haftaki maça geliyor musun?'}
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Button
+                size="lg"
+                variant={myStatus?.going ? 'lime' : 'ghost'}
+                icon="check"
+                onClick={() => rsvp(me.playerId, myStatus?.going ? null : true)}
+              >
+                Geliyorum
+              </Button>
+              <Button
+                size="lg"
+                variant={myStatus && !myStatus.going ? 'paper' : 'ghost'}
+                icon="x"
+                onClick={() => rsvp(me.playerId, myStatus && !myStatus.going ? null : false)}
+              >
+                Gelemiyorum
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-4xl bg-ink-900 p-4 text-sm text-ink-300">
+            Gruptaki oyuncu kaydın seçili değil. Katılım bildirmek için{' '}
+            <a className="font-semibold text-lime-400 underline" href={`#/g/${group.id}/grup`}>
+              Grup
+            </a>{' '}
+            sekmesinden kendini seç.
+          </div>
+        )}
+
+        <AttendanceBoard
+          att={att}
+          capacity={match.capacity}
+          playersById={playersById}
+          isAdmin={me.isAdmin}
+          onSet={rsvp}
+        />
+      </section>
+
+      <section className="space-y-5">
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <p className="display-kicker">Takımlar</p>
+            <h2 className="display-lg">Kadro</h2>
+          </div>
+          {lineup && (
+            <div className="flex gap-2">
+              {me.isAdmin && (
+                <IconButton icon="undo" label="Geri al" onClick={undo} disabled={!history.length} />
+              )}
+              <IconButton icon="share" label="WhatsApp'a paylaş" onClick={share} />
+            </div>
+          )}
+        </div>
+
+        {!lineup ? (
+          <div className="rounded-4xl bg-ink-900">
+            <Empty art={<EmptyGoal />} title="Takımlar kurulmadı">
+              {me.isAdmin
+                ? `"Geliyorum" diyen ${att.squad.length} kişiden en dengeli iki takımı kuralım.`
+                : 'Yönetici kurayı çektiğinde takımlar burada görünecek.'}
+            </Empty>
+            {me.isAdmin && (
+              <div className="px-5 pb-6">
+                <Button size="lg" className="w-full" icon="dice" onClick={draw} disabled={att.squad.length < 4}>
+                  Takımları kur
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            <TeamsHeader match={match} isAdmin={me.isAdmin} onEdit={() => setSheet('teams')} />
+            <Segmented
+              value={view}
+              onChange={setView}
+              options={[
+                { value: 'saha', label: 'Saha' },
+                { value: 'liste', label: 'Liste' },
+                { value: 'denge', label: 'Denge' },
+              ]}
+            />
+            {view === 'saha' && (
+              <>
+                <Pitch
+                  lineup={lineup}
+                  playersById={playersById}
+                  editable={me.isAdmin}
+                  onSwap={swap}
+                  drawKey={String(lineup.meta?.drawnAt ?? 'x')}
+                />
+                {me.isAdmin && (
+                  <p className="flex items-center justify-center gap-2 text-center text-sm text-ink-400">
+                    <Icon name="swap" size={16} />
+                    Yer değiştirmek için kartı sürükle ya da iki karta sırayla dokun.
+                  </p>
+                )}
+              </>
+            )}
+            {view === 'liste' && <LineupList lineup={lineup} playersById={playersById} />}
+            {view === 'denge' && (
+              <BalancePanel lineup={lineup} playersById={playersById} canSeeScores={canSeeScores} />
+            )}
+            {me.isAdmin && (
+              <div className="grid grid-cols-2 gap-2">
+                <Button size="lg" variant="ghost" icon="dice" onClick={draw}>
+                  Tekrar kar
+                </Button>
+                <Button size="lg" icon="whistle" onClick={() => setSheet('result')}>
+                  Sonucu gir
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      <AnimatePresence>
+        {drawing && <DrawOverlay names={att.squad.map((id) => playersById[id]?.name ?? '')} />}
+      </AnimatePresence>
+
+      <MatchFormSheet
+        open={sheet === 'edit'}
+        onClose={() => setSheet(null)}
+        match={match}
+        onSubmit={(body) => run('PATCH', `/matches/${match.id}`, body)}
+        onCancelMatch={async () => {
+          await run('POST', `/matches/${match.id}/cancel`);
+          toast('Maç iptal edildi');
+        }}
+      />
+      <TeamsSheet
+        open={sheet === 'teams'}
+        onClose={() => setSheet(null)}
+        teams={match.teams}
+        onSubmit={(teams) => run('PATCH', `/matches/${match.id}`, { teams })}
+      />
+      {lineup && (
+        <ResultSheet
+          open={sheet === 'result'}
+          onClose={() => setSheet(null)}
+          match={match}
+          playersById={playersById}
+          onSubmit={async (body) => {
+            await run('POST', `/matches/${match.id}/result`, body);
+            toast('Sonuç kaydedildi. Oyuncular artık birbirini puanlayabilir.');
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function NoMatch({ group, onCreate, openMatch, sheet, setSheet, run }) {
+  const toast = useToast();
+  const last = group.lastMatch;
+  return (
+    <div className="mx-auto max-w-xl space-y-6">
+      {group.pendingRating && <RatingBanner pending={group.pendingRating} onOpen={() => openMatch(group.pendingRating.matchId)} />}
+      <div>
+        <p className="display-kicker">Bu hafta</p>
+        <h1 className="display-xl">Maç yok</h1>
+      </div>
+      {last && (
+        <button type="button" className="block w-full text-left" onClick={() => openMatch(last.id)}>
+          <ScoreHero teams={last.teams} scoreA={last.scoreA} scoreB={last.scoreB}>
+            <p className="text-center text-sm text-ink-300">Son maç. Kadroyu ve puanları görmek için dokun.</p>
+          </ScoreHero>
+        </button>
+      )}
+      <div className="rounded-4xl bg-ink-900">
+        <Empty art={<EmptyGoal />} title={group.me.isAdmin ? 'Yeni haftayı başlat' : 'Maç planlanmadı'}>
+          {group.me.isAdmin
+            ? 'Tarihi ve sahayı gir; gruptakiler "geliyorum" desin, kontenjan dolunca kurayı çek.'
+            : 'Yönetici yeni maçı oluşturduğunda burada göreceksin.'}
+        </Empty>
+        {group.me.isAdmin && (
+          <div className="px-5 pb-6">
+            <Button size="lg" className="w-full" icon="plus" onClick={onCreate}>
+              Maç oluştur
+            </Button>
+          </div>
+        )}
+      </div>
+      <MatchFormSheet
+        open={sheet === 'new'}
+        onClose={() => setSheet(null)}
+        match={null}
+        onSubmit={async (body) => {
+          await run('POST', '/matches', body);
+          toast('Maç oluşturuldu. Gruba haber ver!');
+        }}
+      />
+    </div>
+  );
+}
+
+function RatingBanner({ pending, onOpen }) {
+  return (
+    <motion.button
+      type="button"
+      onClick={onOpen}
+      initial={{ y: -10, opacity: 0 }}
+      animate={{ y: 0, opacity: 1 }}
+      whileTap={{ scale: 0.98 }}
+      className="flex w-full items-center gap-3 rounded-4xl bg-paper p-4 text-left text-ink-950"
+    >
+      <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-ink-950 text-lime-400">
+        <Icon name="star" />
+      </span>
+      <span className="flex-1">
+        <span className="block font-display text-2xl font-extrabold uppercase leading-none">Son maçı puanla</span>
+        <span className="text-sm text-ink-500">
+          {pending.remaining} oyuncu puanını bekliyor. Maçın oyuncusu puanlarla seçilir.
+        </span>
+      </span>
+      <Icon name="chevron" />
+    </motion.button>
+  );
+}
+
+function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet }) {
+  const [open, setOpen] = useState(false);
+  const fill = Math.min(1, att.squad.length / capacity);
+  const groups = [
+    { key: 'squad', label: 'Kadroda', ids: att.squad, tone: 'bg-lime-400 text-ink-950' },
+    { key: 'bench', label: 'Yedekte', ids: att.bench, tone: 'bg-paper text-ink-950' },
+    { key: 'not', label: 'Gelmiyor', ids: att.notGoing, tone: 'bg-ink-700 text-ink-300 line-through' },
+    { key: 'silent', label: 'Cevap yok', ids: att.silent, tone: 'bg-ink-800 text-ink-400' },
+  ];
+  return (
+    <div className="rounded-4xl bg-ink-900 p-5">
+      <div className="flex items-baseline justify-between">
+        <h3 className="font-display text-2xl font-extrabold uppercase">Katılım</h3>
+        <span className="font-display text-2xl font-bold">
+          {att.squad.length}
+          <span className="text-ink-400">/{capacity}</span>
+        </span>
+      </div>
+      <div className="mt-3 h-2 overflow-hidden rounded-full bg-ink-700">
+        <motion.div
+          className="h-full rounded-full bg-lime-400"
+          initial={{ width: 0 }}
+          animate={{ width: `${fill * 100}%` }}
+          transition={{ type: 'spring', stiffness: 120, damping: 20 }}
+        />
+      </div>
+      <div className="mt-4 space-y-3">
+        {groups
+          .filter((g) => g.ids.length)
+          .map((g) => (
+            <div key={g.key}>
+              <p className="mb-1.5 text-xs font-semibold text-ink-400">
+                {g.label} ({g.ids.length})
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                <AnimatePresence>
+                  {g.ids.map((id, i) => (
+                    <motion.span
+                      layout
+                      key={id}
+                      initial={{ scale: 0.6, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={{ scale: 0.6, opacity: 0 }}
+                      className={`rounded-full px-3 py-1.5 text-sm font-medium ${g.tone}`}
+                    >
+                      {g.key === 'squad' || g.key === 'bench' ? `${i + 1}. ` : ''}
+                      {playersById[id]?.name ?? '?'}
+                    </motion.span>
+                  ))}
+                </AnimatePresence>
+              </div>
+            </div>
+          ))}
+      </div>
+      {isAdmin && (
+        <>
+          <Button variant="outline" size="sm" className="mt-4" icon="edit" onClick={() => setOpen(true)}>
+            Katılımı düzenle
+          </Button>
+          <Sheet open={open} onClose={() => setOpen(false)} kicker="Yönetici" title="Katılım">
+            <p className="mb-3 text-sm text-ink-300">
+              Telefonu olmayan ya da uygulamaya girmeyen oyuncular için sen işaretle.
+            </p>
+            <ul className="divide-y divide-ink-700">
+              {Object.values(playersById)
+                .filter((p) => !p.archived)
+                .sort((a, b) => a.name.localeCompare(b.name, 'tr'))
+                .map((p) => {
+                  const state = att.squad.includes(p.id) || att.bench.includes(p.id) ? true : att.notGoing.includes(p.id) ? false : null;
+                  return (
+                    <li key={p.id} className="flex items-center justify-between gap-2 py-2.5">
+                      <span className="truncate font-medium">{p.name}</span>
+                      <span className="flex shrink-0 gap-1">
+                        {[
+                          [true, 'Geliyor'],
+                          [false, 'Gelmiyor'],
+                          [null, 'Boş'],
+                        ].map(([v, l]) => (
+                          <button
+                            key={l}
+                            type="button"
+                            onClick={() => onSet(p.id, v)}
+                            className={`h-9 rounded-full px-3 text-xs font-semibold ${
+                              state === v ? (v === true ? 'bg-lime-400 text-ink-950' : 'bg-paper text-ink-950') : 'bg-ink-800 text-ink-300'
+                            }`}
+                          >
+                            {l}
+                          </button>
+                        ))}
+                      </span>
+                    </li>
+                  );
+                })}
+            </ul>
+          </Sheet>
+        </>
+      )}
+    </div>
+  );
+}
+
+function TeamsHeader({ match, isAdmin, onEdit }) {
+  return (
+    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-4xl bg-ink-900 p-3">
+      {match.teams.map((t, i) => (
+        <div key={i} className={`flex min-w-0 items-center gap-2 ${i === 1 ? 'order-3 flex-row-reverse text-right' : ''}`}>
+          <TeamBadge color={t.color} name={t.name} size={36} />
+          <span className="truncate font-display text-lg font-extrabold uppercase leading-none">{t.name}</span>
+        </div>
+      ))}
+      <div className="order-2">
+        {isAdmin ? (
+          <IconButton icon="edit" label="Takım adlarını ve renklerini değiştir" size={38} onClick={onEdit} />
+        ) : (
+          <span className="font-display text-lg font-extrabold text-ink-400">VS</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function LineupList({ lineup, playersById }) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      {lineup.teams.map((t, i) => (
+        <div key={i} className="rounded-4xl bg-ink-900 p-4">
+          <div className="mb-3 flex items-center gap-2">
+            <TeamBadge color={t.color} name={t.name} size={30} />
+            <span className="font-display text-xl font-extrabold uppercase">{t.name}</span>
+          </div>
+          {ROWS.map((row) =>
+            t.slots[row].map((id) => {
+              const p = playersById[id];
+              return (
+                <div key={id} className="flex items-center justify-between border-t border-ink-700 py-2 text-sm">
+                  <span className="font-medium">{p?.name}</span>
+                  <span className="text-ink-400">
+                    {row === 'gk' ? 'Kaleci' : row === 'def' ? 'Defans' : 'Hücum'}
+                    {p?.score != null ? `, ${p.score}` : ''}
+                  </span>
+                </div>
+              );
+            }),
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function BalancePanel({ lineup, playersById, canSeeScores }) {
+  if (!canSeeScores) {
+    return (
+      <div className="rounded-4xl bg-ink-900 p-5 text-sm text-ink-300">
+        Puanlar yalnız yöneticiye açık. Takımlar puanlara göre dengelendi
+        {lineup.meta?.exact ? '; tüm olası bölünmeler denenerek en dengeli olanı seçildi.' : '.'}
+      </div>
+    );
+  }
+  const stats = lineup.teams.map((t) => {
+    const score = (ids) => ids.map((id) => playersById[id]?.score ?? 0);
+    const avg = (arr) => (arr.length ? arr.reduce((s, x) => s + x, 0) / arr.length : null);
+    const all = score(ROWS.flatMap((r) => t.slots[r]));
+    return {
+      total: all.reduce((s, x) => s + x, 0),
+      avg: avg(all),
+      def: avg(score([...t.slots.gk, ...t.slots.def])),
+      att: avg(score(t.slots.att)),
+    };
+  });
+  const verdict = balanceVerdict(stats[0].total, stats[1].total);
+  const tone = { iyi: 'bg-lime-400 text-ink-950', orta: 'bg-paper text-ink-950', kotu: 'bg-live text-white' }[verdict.level];
+  return (
+    <div className="space-y-4 rounded-4xl bg-ink-900 p-5">
+      <div className="flex items-center justify-between">
+        <span className={`rounded-full px-4 py-1.5 text-sm font-bold ${tone}`}>{verdict.label}</span>
+        <span className="text-sm text-ink-300">
+          {verdict.diff} puan fark{lineup.meta?.exact ? ', kesin en iyi bölünme' : ''}
+        </span>
+      </div>
+      <TeamCompare
+        teams={lineup.teams}
+        rows={[
+          { label: 'Toplam', a: stats[0].total, b: stats[1].total, fmt: (n) => n },
+          { label: 'Ortalama', a: stats[0].avg, b: stats[1].avg, fmt: (n) => fmtNum(n) },
+          { label: 'Defans', a: stats[0].def, b: stats[1].def, fmt: (n) => fmtNum(n) },
+          { label: 'Hücum', a: stats[0].att, b: stats[1].att, fmt: (n) => fmtNum(n) },
+        ]}
+      />
+      {lineup.meta?.alternatives > 1 && (
+        <p className="text-xs text-ink-400">
+          Bu kadar dengeli {lineup.meta.alternatives} farklı bölünme var; “Tekrar kar” her seferinde başka birini seçer.
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ---------- formlar ----------
+
+function MatchFormSheet({ open, onClose, match, onSubmit, onCancelMatch }) {
+  const nextWeek = () => {
+    const d = new Date();
+    d.setDate(d.getDate() + ((2 - d.getDay() + 7) % 7 || 7));
+    d.setHours(21, 0, 0, 0);
+    return d.getTime();
+  };
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const f = form ?? {
+    startsAt: toLocalInput(match?.startsAt ?? nextWeek()),
+    place: match?.place ?? '',
+    capacity: match?.capacity ?? 14,
+  };
+  const set = (k, v) => setForm({ ...f, [k]: v });
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit({ startsAt: fromLocalInput(f.startsAt), place: f.place, capacity: Number(f.capacity) });
+      setForm(null);
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet
+      open={open}
+      onClose={() => {
+        setForm(null);
+        onClose();
+      }}
+      kicker={match ? 'Düzenle' : 'Yeni'}
+      title="Maç"
+    >
+      <form onSubmit={submit} className="space-y-4">
+        <Field label="Tarih ve saat">
+          <input type="datetime-local" className="field" value={f.startsAt} onChange={(e) => set('startsAt', e.target.value)} />
+        </Field>
+        <Field label="Saha">
+          <input
+            className="field"
+            value={f.place}
+            onChange={(e) => set('place', e.target.value)}
+            placeholder="ornek: Yıldız Halı Saha, 2 numara"
+            maxLength={60}
+          />
+        </Field>
+        <Field label="Kontenjan" hint="Bundan fazlası yedek listesine düşer.">
+          <Stepper value={Number(f.capacity)} min={4} max={30} step={2} onChange={(v) => set('capacity', v)} suffix="kişi" />
+        </Field>
+        {error && <p className="text-sm text-live">{error}</p>}
+        <Button type="submit" size="lg" className="w-full" loading={busy}>
+          {match ? 'Kaydet' : 'Maçı oluştur'}
+        </Button>
+        {match && onCancelMatch && (
+          <Button
+            variant="danger"
+            className="w-full"
+            onClick={async () => {
+              if (!window.confirm('Bu haftaki maç iptal edilsin mi? Katılım ve kadro silinmez ama maç kapanır.')) return;
+              await onCancelMatch();
+              onClose();
+            }}
+          >
+            Maçı iptal et
+          </Button>
+        )}
+      </form>
+    </Sheet>
+  );
+}
+
+function TeamsSheet({ open, onClose, teams, onSubmit }) {
+  const [draft, setDraft] = useState(null);
+  const d = draft ?? teams.map((t) => ({ name: t.name, color: t.color }));
+  const set = (i, patch) => setDraft(d.map((t, j) => (j === i ? { ...t, ...patch } : t)));
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <Sheet
+      open={open}
+      onClose={() => {
+        setDraft(null);
+        onClose();
+      }}
+      kicker="Bu haftanın"
+      title="Takımları"
+    >
+      <div className="space-y-6">
+        {d.map((t, i) => (
+          <div key={i} className="space-y-3">
+            <div className="flex items-center gap-3">
+              <TeamBadge color={t.color} name={t.name} size={44} />
+              <input
+                className="field flex-1 font-display text-xl font-bold uppercase"
+                value={t.name}
+                maxLength={24}
+                onChange={(e) => set(i, { name: e.target.value })}
+                aria-label={`${i + 1}. takımın adı`}
+              />
+              <IconButton
+                icon="dice"
+                label="Rastgele isim"
+                onClick={() => set(i, { name: randomTeamName(Math.random, d.map((x) => x.name)) })}
+              />
+            </div>
+            <div className="flex gap-2">
+              {BIB_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-label={c.label}
+                  aria-pressed={t.color === c.id}
+                  disabled={d[1 - i].color === c.id}
+                  onClick={() => set(i, { color: c.id })}
+                  className={`h-9 w-9 rounded-full border-2 transition-transform disabled:opacity-20 ${
+                    t.color === c.id ? 'scale-110 border-lime-400' : 'border-ink-600'
+                  }`}
+                  style={{ background: c.hex }}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+        <Button
+          size="lg"
+          className="w-full"
+          loading={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await onSubmit(d);
+              setDraft(null);
+              onClose();
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Kaydet
+        </Button>
+      </div>
+    </Sheet>
+  );
+}
+
+function ResultSheet({ open, onClose, match, playersById, onSubmit }) {
+  const [score, setScore] = useState([0, 0]);
+  const [goals, setGoals] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const teamOf = (t) => ROWS.flatMap((r) => match.lineup.teams[t].slots[r]);
+  const goalSum = (t) => teamOf(t).reduce((s, id) => s + (goals[id] ?? 0), 0);
+
+  return (
+    <Sheet open={open} onClose={onClose} kicker="Maç bitti" title="Sonuç" wide>
+      <div className="grid grid-cols-2 gap-3">
+        {match.teams.map((t, i) => (
+          <div key={i} className="flex flex-col items-center rounded-3xl bg-ink-800 p-4">
+            <TeamBadge color={t.color} name={t.name} size={40} />
+            <span className="mt-2 line-clamp-1 font-display text-lg font-extrabold uppercase">{t.name}</span>
+            <div className="mt-2 flex items-center gap-3">
+              <IconButton icon="minus" label="Azalt" size={40} onClick={() => setScore((s) => s.map((x, j) => (j === i ? Math.max(0, x - 1) : x)))} />
+              <motion.span key={score[i]} initial={{ scale: 1.4 }} animate={{ scale: 1 }} className="w-14 text-center font-display text-6xl font-extrabold leading-none">
+                {score[i]}
+              </motion.span>
+              <IconButton icon="plus" label="Artır" variant="lime" size={40} onClick={() => setScore((s) => s.map((x, j) => (j === i ? Math.min(99, x + 1) : x)))} />
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <h3 className="mt-6 font-display text-2xl font-extrabold uppercase">Golcüler</h3>
+      <p className="text-sm text-ink-400">İsteğe bağlı. Gol krallığı tablosu buradan hesaplanır.</p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {[0, 1].map((t) => (
+          <div key={t} className="rounded-3xl bg-ink-800 p-3">
+            <p className="mb-2 text-xs font-semibold text-ink-400">
+              {match.teams[t].name}: {goalSum(t)}/{score[t]} gol yazıldı
+            </p>
+            {teamOf(t).map((id) => (
+              <div key={id} className="flex items-center justify-between py-1">
+                <span className="truncate text-sm font-medium">{playersById[id]?.name}</span>
+                <span className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Gol azalt"
+                    className="grid h-8 w-8 place-items-center rounded-full bg-ink-700"
+                    onClick={() => setGoals((g) => ({ ...g, [id]: Math.max(0, (g[id] ?? 0) - 1) }))}
+                  >
+                    <Icon name="minus" size={14} />
+                  </button>
+                  <span className="w-5 text-center font-display text-xl font-bold">{goals[id] ?? 0}</span>
+                  <button
+                    type="button"
+                    aria-label="Gol ekle"
+                    disabled={goalSum(t) >= score[t]}
+                    className="grid h-8 w-8 place-items-center rounded-full bg-lime-400 text-ink-950 disabled:opacity-30"
+                    onClick={() => setGoals((g) => ({ ...g, [id]: (g[id] ?? 0) + 1 }))}
+                  >
+                    <Icon name="plus" size={14} />
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      {error && <p className="mt-3 text-sm text-live">{error}</p>}
+      <Button
+        size="lg"
+        className="mt-5 w-full"
+        icon="whistle"
+        loading={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            const g = Object.fromEntries(Object.entries(goals).filter(([, n]) => n > 0));
+            await onSubmit({ scoreA: score[0], scoreB: score[1], goals: g });
+            onClose();
+          } catch (e) {
+            setError(e.message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Maçı bitir
+      </Button>
+    </Sheet>
+  );
+}
+
+export function Stepper({ value, min, max, step = 1, onChange, suffix }) {
+  return (
+    <div className="flex items-center justify-between rounded-2xl border border-ink-600 bg-ink-800 p-1.5">
+      <IconButton icon="minus" label="Azalt" size={40} onClick={() => onChange(Math.max(min, value - step))} />
+      <span className="font-display text-3xl font-extrabold">
+        {value} <span className="text-base font-medium text-ink-400">{suffix}</span>
+      </span>
+      <IconButton icon="plus" label="Artır" variant="lime" size={40} onClick={() => onChange(Math.min(max, value + step))} />
+    </div>
+  );
+}

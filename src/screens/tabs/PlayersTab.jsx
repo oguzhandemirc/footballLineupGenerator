@@ -1,0 +1,344 @@
+import { AnimatePresence, motion } from 'framer-motion';
+import { useMemo, useState } from 'react';
+import { EmptyGoal } from '../../components/art';
+import { PlayerCard } from '../../components/PlayerCard';
+import { Button, Chip, Empty, Field, Icon, IconButton, Sheet, useToast } from '../../components/ui';
+import { ROLES, ROLE_BY_ID } from '../../lib/constants';
+
+export function PlayersTab({ group, run }) {
+  const toast = useToast();
+  const isAdmin = group.me.isAdmin;
+  const [query, setQuery] = useState('');
+  const [role, setRole] = useState('all');
+  const [editing, setEditing] = useState(null); // null | 'new' | player
+  const [ruleOpen, setRuleOpen] = useState(false);
+
+  const list = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase('tr-TR');
+    return group.players
+      .filter((p) => role === 'all' || p.role === role)
+      .filter((p) => !q || p.name.toLocaleLowerCase('tr-TR').includes(q))
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.name.localeCompare(b.name, 'tr'));
+  }, [group.players, query, role]);
+
+  const nameOf = (id) => group.players.find((p) => p.id === id)?.name ?? '?';
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="display-kicker">Grubun</p>
+          <h1 className="display-xl">Kadrosu</h1>
+        </div>
+        {isAdmin && (
+          <Button icon="plus" onClick={() => setEditing('new')}>
+            Oyuncu ekle
+          </Button>
+        )}
+      </div>
+
+      <div className="space-y-3">
+        <div className="relative">
+          <input
+            className="field pl-11"
+            placeholder="Oyuncu ara"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="Oyuncu ara"
+          />
+          <Icon name="users" size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-400" />
+        </div>
+        <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4">
+          <Chip active={role === 'all'} onClick={() => setRole('all')}>
+            Hepsi ({group.players.length})
+          </Chip>
+          {ROLES.map((r) => (
+            <Chip key={r.id} active={role === r.id} onClick={() => setRole(r.id)}>
+              {r.label}
+            </Chip>
+          ))}
+        </div>
+      </div>
+
+      {list.length === 0 ? (
+        <Empty art={<EmptyGoal />} title={group.players.length ? 'Kimse bulunamadı' : 'Kadro boş'}>
+          {group.players.length
+            ? 'Aramayı ya da mevki filtresini değiştir.'
+            : isAdmin
+              ? 'Oyuncuları ekle ya da Grup sekmesinden davet kodu oluşturup gruba gönder.'
+              : 'Yönetici oyuncuları ekleyince burada görünecek.'}
+        </Empty>
+      ) : (
+        <motion.ul layout className="grid grid-cols-3 gap-x-2 gap-y-4 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
+          <AnimatePresence>
+            {list.map((p) => (
+              <motion.li
+                layout
+                key={p.id}
+                initial={{ opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.85 }}
+                className="flex flex-col items-center"
+              >
+                <motion.button
+                  type="button"
+                  whileHover={{ y: -4 }}
+                  whileTap={{ scale: 0.95 }}
+                  disabled={!isAdmin}
+                  onClick={() => setEditing(p)}
+                  className="rounded-xl disabled:cursor-default"
+                  aria-label={isAdmin ? `${p.name} düzenle` : p.name}
+                >
+                  <PlayerCard player={p} size="md" />
+                </motion.button>
+                <span className="mt-1 max-w-full truncate px-1 text-center text-xs text-ink-400">
+                  {p.claimedBy ? `Hesap: ${p.claimedBy}` : 'hesap bağlı değil'}
+                </span>
+              </motion.li>
+            ))}
+          </AnimatePresence>
+        </motion.ul>
+      )}
+
+      {isAdmin && (
+        <section className="rounded-4xl bg-ink-900 p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-3xl font-extrabold uppercase leading-none">Takım kuralları</h2>
+              <p className="mt-1 text-sm text-ink-400">
+                Kardeşler aynı takımda olsun, iki yıldız ayrı düşsün: kura bunlara uyar.
+              </p>
+            </div>
+            <IconButton icon="plus" label="Kural ekle" variant="lime" onClick={() => setRuleOpen(true)} />
+          </div>
+          {group.rules?.length ? (
+            <ul className="mt-4 space-y-2">
+              {group.rules.map((r) => (
+                <li key={r.id} className="flex items-center justify-between gap-2 rounded-3xl bg-ink-800 px-4 py-3">
+                  <span className="text-sm">
+                    <b>{nameOf(r.a)}</b> ile <b>{nameOf(r.b)}</b>{' '}
+                    <span className={r.kind === 'together' ? 'text-lime-400' : 'text-live'}>
+                      {r.kind === 'together' ? 'aynı takımda' : 'ayrı takımlarda'}
+                    </span>
+                  </span>
+                  <IconButton
+                    icon="trash"
+                    label="Kuralı sil"
+                    size={36}
+                    onClick={async () => {
+                      await run('DELETE', `/rules/${r.id}`);
+                      toast('Kural silindi');
+                    }}
+                  />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-4 text-sm text-ink-500">Henüz kural yok.</p>
+          )}
+        </section>
+      )}
+
+      <PlayerSheet
+        key={editing === 'new' ? 'new' : editing?.id ?? 'none'}
+        open={Boolean(editing)}
+        player={editing === 'new' ? null : editing}
+        onClose={() => setEditing(null)}
+        onSave={async (body) => {
+          if (editing === 'new') {
+            await run('POST', '/players', body);
+            toast(`${body.name} kadroya eklendi`);
+          } else {
+            await run('PATCH', `/players/${editing.id}`, body);
+            toast('Oyuncu güncellendi');
+          }
+        }}
+        onDelete={
+          editing && editing !== 'new'
+            ? async () => {
+                await run('DELETE', `/players/${editing.id}`);
+                toast(`${editing.name} kadrodan çıkarıldı`);
+              }
+            : undefined
+        }
+      />
+      <RuleSheet
+        open={ruleOpen}
+        onClose={() => setRuleOpen(false)}
+        players={group.players}
+        onSave={async (body) => {
+          await run('POST', '/rules', body);
+          toast('Kural eklendi');
+        }}
+      />
+    </div>
+  );
+}
+
+function PlayerSheet({ open, player, onClose, onSave, onDelete }) {
+  const [form, setForm] = useState({
+    name: player?.name ?? '',
+    role: player?.role ?? 'her',
+    score: player?.score ?? 65,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await onSave({ ...form, score: Number(form.score) });
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet open={open} onClose={onClose} kicker={player ? 'Düzenle' : 'Yeni'} title="Oyuncu">
+      <form onSubmit={submit} className="space-y-5">
+        {/* Kart önizlemesi: puan değiştikçe kartın bandı değişir */}
+        <div className="flex justify-center py-2">
+          <motion.div key={`${form.score >= 90}${form.score >= 85}${form.score >= 80}${form.score >= 75}${form.score >= 70}`} initial={{ rotateY: 90 }} animate={{ rotateY: 0 }} transition={{ type: 'spring', stiffness: 200, damping: 18 }}>
+            <PlayerCard player={{ ...form, name: form.name || 'Oyuncu' }} size="lg" />
+          </motion.div>
+        </div>
+        <Field label="Ad">
+          <input
+            className="field"
+            value={form.name}
+            maxLength={30}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder="ornek: Burak"
+            required
+          />
+        </Field>
+        <div>
+          <span className="label">Mevki</span>
+          <div className="grid grid-cols-4 gap-2">
+            {ROLES.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => setForm({ ...form, role: r.id })}
+                className={`h-11 rounded-full text-sm font-medium ${form.role === r.id ? 'bg-lime-400 text-ink-950' : 'bg-ink-800'}`}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div>
+          <div className="flex items-baseline justify-between">
+            <span className="label">Puan</span>
+            <span className="font-display text-3xl font-extrabold text-lime-400">{form.score}</span>
+          </div>
+          <input
+            type="range"
+            min="1"
+            max="99"
+            value={form.score}
+            onChange={(e) => setForm({ ...form, score: Number(e.target.value) })}
+            className="w-full accent-lime-400"
+            aria-label="Puan"
+          />
+          <p className="mt-1 text-xs text-ink-400">
+            Puanı yalnız yöneticiler görür. Maç sonrası oyuncuların birbirine verdiği puanlar Tablo sekmesinde.
+          </p>
+        </div>
+        {error && <p className="text-sm text-live">{error}</p>}
+        <Button type="submit" size="lg" className="w-full" loading={busy}>
+          {player ? 'Kaydet' : 'Kadroya ekle'}
+        </Button>
+        {onDelete && (
+          <Button
+            variant="danger"
+            className="w-full"
+            icon="trash"
+            onClick={async () => {
+              if (!window.confirm(`${player.name} kadrodan çıkarılsın mı? Geçmiş maçlarda adı kalır.`)) return;
+              await onDelete();
+              onClose();
+            }}
+          >
+            Kadrodan çıkar
+          </Button>
+        )}
+      </form>
+    </Sheet>
+  );
+}
+
+function RuleSheet({ open, onClose, players, onSave }) {
+  const [a, setA] = useState('');
+  const [b, setB] = useState('');
+  const [kind, setKind] = useState('apart');
+  const [busy, setBusy] = useState(false);
+  const sorted = [...players].sort((x, y) => x.name.localeCompare(y.name, 'tr'));
+  return (
+    <Sheet open={open} onClose={onClose} kicker="Yeni" title="Kural">
+      <div className="space-y-4">
+        <Field label="Birinci oyuncu">
+          <select className="field" value={a} onChange={(e) => setA(e.target.value)}>
+            <option value="">Seç</option>
+            {sorted.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({ROLE_BY_ID[p.role]?.label})
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="İkinci oyuncu">
+          <select className="field" value={b} onChange={(e) => setB(e.target.value)}>
+            <option value="">Seç</option>
+            {sorted
+              .filter((p) => p.id !== a)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({ROLE_BY_ID[p.role]?.label})
+                </option>
+              ))}
+          </select>
+        </Field>
+        <div className="grid grid-cols-2 gap-2">
+          {[
+            ['together', 'Aynı takımda'],
+            ['apart', 'Ayrı takımlarda'],
+          ].map(([k, l]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setKind(k)}
+              className={`h-12 rounded-full text-sm font-semibold ${kind === k ? 'bg-lime-400 text-ink-950' : 'bg-ink-800'}`}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+        <Button
+          size="lg"
+          className="w-full"
+          disabled={!a || !b}
+          loading={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await onSave({ a, b, kind });
+              setA('');
+              setB('');
+              onClose();
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Kuralı ekle
+        </Button>
+      </div>
+    </Sheet>
+  );
+}

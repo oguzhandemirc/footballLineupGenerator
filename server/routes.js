@@ -1,0 +1,1125 @@
+import { tx } from './db.js';
+import {
+  HttpError,
+  badRequest,
+  conflict,
+  forbidden,
+  notFound,
+  tooMany,
+  unauthorized,
+} from './http.js';
+import { inviteStatus, parseInviteRequest, STATUS_MESSAGES } from './invites.js';
+import {
+  createRateLimiter,
+  hashPassword,
+  hashToken,
+  newInviteCode,
+  newToken,
+  normalizeInviteCode,
+  verifyPassword,
+} from './security.js';
+import { computeStats, pickMvp } from './stats.js';
+import {
+  COLOR_IDS,
+  RATING_WINDOW_MS,
+  ROLE_IDS,
+  ROW_IDS,
+  int,
+  isUuid,
+  oneOf,
+  optionalDate,
+  optionalText,
+  password,
+  text,
+  username,
+  uuid,
+} from './validate.js';
+
+const SESSION_MS = 90 * 24 * 60 * 60 * 1000;
+const ms = (d) => (d ? new Date(d).getTime() : null);
+
+const DEFAULT_TEAMS = [
+  { name: 'Turuncular', color: 'turuncu' },
+  { name: 'Beyazlar', color: 'beyaz' },
+];
+
+export function registerRoutes(router, { pool, hub, limits = {} }) {
+  const authLimit = createRateLimiter(limits.auth ?? { limit: 20, windowMs: 10 * 60 * 1000 });
+  const inviteLimit = createRateLimiter(limits.invite ?? { limit: 30, windowMs: 10 * 60 * 1000 });
+
+  // ---------- yardımcılar ----------
+
+  async function currentUser(ctx, { required = true } = {}) {
+    const header = ctx.req.headers.authorization ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : ctx.url.searchParams.get('token');
+    if (!token) {
+      if (required) throw unauthorized('Bu işlem için giriş yapman gerekiyor.');
+      return null;
+    }
+    const { rows } = await pool.query(
+      `SELECT u.id, u.username, u.display_name
+         FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = $1 AND s.expires_at > now()`,
+      [hashToken(token)],
+    );
+    if (!rows[0]) {
+      if (required) throw unauthorized();
+      return null;
+    }
+    return { id: rows[0].id, username: rows[0].username, displayName: rows[0].display_name, token };
+  }
+
+  async function membership(db, groupId, userId) {
+    if (!isUuid(groupId)) throw notFound('Grup bulunamadı.');
+    const { rows } = await db.query(
+      `SELECT m.role, m.player_id, g.owner_id
+         FROM memberships m JOIN groups g ON g.id = m.group_id
+        WHERE m.group_id = $1 AND m.user_id = $2`,
+      [groupId, userId],
+    );
+    if (!rows[0]) throw notFound('Grup bulunamadı ya da bu grubun üyesi değilsin.');
+    return {
+      role: rows[0].role,
+      playerId: rows[0].player_id,
+      isAdmin: rows[0].role === 'admin',
+      isOwner: rows[0].owner_id === userId,
+    };
+  }
+
+  async function requireMember(ctx) {
+    const user = await currentUser(ctx);
+    const m = await membership(pool, ctx.params.id, user.id);
+    return { user, m };
+  }
+
+  async function requireAdmin(ctx) {
+    const { user, m } = await requireMember(ctx);
+    if (!m.isAdmin) throw forbidden();
+    return { user, m };
+  }
+
+  async function startSession(db, userId) {
+    const token = newToken();
+    await db.query(
+      `INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`,
+      [hashToken(token), userId, new Date(Date.now() + SESSION_MS)],
+    );
+    return token;
+  }
+
+  async function playerInGroup(db, groupId, playerId, { allowArchived = false } = {}) {
+    if (!isUuid(playerId)) throw notFound('Oyuncu bulunamadı.');
+    const { rows } = await db.query(
+      `SELECT id, archived_at FROM players WHERE id = $1 AND group_id = $2`,
+      [playerId, groupId],
+    );
+    if (!rows[0] || (!allowArchived && rows[0].archived_at)) throw notFound('Oyuncu bulunamadı.');
+    return rows[0];
+  }
+
+  async function matchInGroup(db, groupId, matchId) {
+    if (!isUuid(matchId)) throw notFound('Maç bulunamadı.');
+    const { rows } = await db.query(`SELECT * FROM matches WHERE id = $1 AND group_id = $2`, [
+      matchId,
+      groupId,
+    ]);
+    if (!rows[0]) throw notFound('Maç bulunamadı.');
+    return rows[0];
+  }
+
+  /** Değişikliği yap, sürümü artır, güncel grup görünümünü döndür. */
+  async function mutate(ctx, user, fn) {
+    await tx(pool, async (c) => {
+      await fn(c);
+      await hub.bump(c, ctx.params.id);
+    });
+    return groupView(pool, ctx.params.id, user.id);
+  }
+
+  // ---------- görünümler ----------
+
+  async function lineupOf(db, matchId) {
+    const { rows } = await db.query(
+      `SELECT player_id, team, row, idx, score_snapshot, goals FROM match_lineup
+        WHERE match_id = $1 ORDER BY team, row, idx`,
+      [matchId],
+    );
+    return rows;
+  }
+
+  function lineupToTeams(match, rows) {
+    const teams = [
+      { name: match.team_a_name, color: match.team_a_color, slots: { gk: [], def: [], att: [] } },
+      { name: match.team_b_name, color: match.team_b_color, slots: { gk: [], def: [], att: [] } },
+    ];
+    for (const r of rows) teams[r.team].slots[r.row][r.idx] = r.player_id;
+    for (const t of teams) for (const row of ROW_IDS) t.slots[row] = t.slots[row].filter(Boolean);
+    return teams;
+  }
+
+  async function ratingAggregates(db, matchIds) {
+    if (!matchIds.length) return new Map();
+    const { rows } = await db.query(
+      `SELECT match_id, ratee_id, avg(score)::float AS avg, count(*)::int AS count
+         FROM match_ratings WHERE match_id = ANY($1::uuid[])
+        GROUP BY match_id, ratee_id`,
+      [matchIds],
+    );
+    const out = new Map();
+    for (const r of rows) {
+      if (!out.has(r.match_id)) out.set(r.match_id, {});
+      out.get(r.match_id)[r.ratee_id] = { avg: Math.round(r.avg * 10) / 10, count: r.count };
+    }
+    return out;
+  }
+
+  function matchSummary(match, lineupRows, ratings) {
+    const goals = Object.fromEntries(lineupRows.map((l) => [l.player_id, l.goals]));
+    return {
+      id: match.id,
+      startsAt: ms(match.starts_at),
+      place: match.place,
+      status: match.status,
+      teams: [
+        { name: match.team_a_name, color: match.team_a_color },
+        { name: match.team_b_name, color: match.team_b_color },
+      ],
+      scoreA: match.score_a,
+      scoreB: match.score_b,
+      playedAt: ms(match.played_at),
+      playerCount: lineupRows.length,
+      mvp: match.status === 'played' ? pickMvp(ratings ?? {}, goals) : null,
+    };
+  }
+
+  async function groupView(db, groupId, userId) {
+    const m = await membership(db, groupId, userId);
+    const canSeeScores = m.isAdmin;
+    const [{ rows: g }, { rows: players }, { rows: members }] = await Promise.all([
+      db.query(`SELECT * FROM groups WHERE id = $1`, [groupId]),
+      db.query(
+        `SELECT id, name, score, role, archived_at FROM players WHERE group_id = $1 ORDER BY lower(name)`,
+        [groupId],
+      ),
+      db.query(
+        `SELECT m.user_id, m.role, m.player_id, m.joined_at, u.display_name, u.username
+           FROM memberships m JOIN users u ON u.id = m.user_id
+          WHERE m.group_id = $1 ORDER BY m.joined_at`,
+        [groupId],
+      ),
+    ]);
+    const group = g[0];
+    const showScores = canSeeScores || group.show_scores;
+    const claimedBy = Object.fromEntries(
+      members.filter((x) => x.player_id).map((x) => [x.player_id, x.display_name]),
+    );
+
+    const view = {
+      id: group.id,
+      name: group.name,
+      version: group.version,
+      showScores: group.show_scores,
+      createdAt: ms(group.created_at),
+      me: { userId, role: m.role, isAdmin: m.isAdmin, isOwner: m.isOwner, playerId: m.playerId },
+      canSeeScores: showScores,
+      players: players
+        .filter((p) => !p.archived_at)
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          role: p.role,
+          score: showScores ? p.score : null,
+          claimedBy: claimedBy[p.id] ?? null,
+        })),
+      archivedPlayers: players.filter((p) => p.archived_at).map((p) => ({ id: p.id, name: p.name })),
+      members: members.map((x) => ({
+        userId: x.user_id,
+        displayName: x.display_name,
+        username: m.isAdmin ? x.username : undefined,
+        role: x.role,
+        playerId: x.player_id,
+        isOwner: x.user_id === group.owner_id,
+        joinedAt: ms(x.joined_at),
+      })),
+      match: null,
+      lastMatch: null,
+      pendingRating: null,
+    };
+
+    // Açık maç
+    const { rows: open } = await db.query(
+      `SELECT * FROM matches WHERE group_id = $1 AND status = 'open'`,
+      [groupId],
+    );
+    if (open[0]) {
+      const match = open[0];
+      const [{ rows: att }, lineupRows] = await Promise.all([
+        db.query(
+          `SELECT player_id, going, responded_at FROM match_attendance
+            WHERE match_id = $1 ORDER BY responded_at`,
+          [match.id],
+        ),
+        lineupOf(db, match.id),
+      ]);
+      view.match = {
+        id: match.id,
+        startsAt: ms(match.starts_at),
+        place: match.place,
+        capacity: match.capacity,
+        status: match.status,
+        teams: [
+          { name: match.team_a_name, color: match.team_a_color },
+          { name: match.team_b_name, color: match.team_b_color },
+        ],
+        attendance: att.map((a) => ({
+          playerId: a.player_id,
+          going: a.going,
+          respondedAt: ms(a.responded_at),
+        })),
+        lineup: lineupRows.length
+          ? { teams: lineupToTeams(match, lineupRows), meta: match.lineup_meta ?? {} }
+          : null,
+      };
+    }
+
+    // Son oynanan maç + bekleyen puanlama
+    const { rows: last } = await db.query(
+      `SELECT * FROM matches WHERE group_id = $1 AND status = 'played' ORDER BY played_at DESC LIMIT 1`,
+      [groupId],
+    );
+    if (last[0]) {
+      const lastRows = await lineupOf(db, last[0].id);
+      const ratings = (await ratingAggregates(db, [last[0].id])).get(last[0].id);
+      view.lastMatch = matchSummary(last[0], lastRows, ratings);
+      const playedInIt = m.playerId && lastRows.some((r) => r.player_id === m.playerId);
+      const ratingOpen = Date.now() - ms(last[0].played_at) < RATING_WINDOW_MS;
+      if (playedInIt && ratingOpen) {
+        const { rows: given } = await db.query(
+          `SELECT count(*)::int AS n FROM match_ratings WHERE match_id = $1 AND rater_id = $2`,
+          [last[0].id, m.playerId],
+        );
+        const toRate = lastRows.length - 1;
+        if (given[0].n < toRate) {
+          view.pendingRating = {
+            matchId: last[0].id,
+            remaining: toRate - given[0].n,
+            until: ms(last[0].played_at) + RATING_WINDOW_MS,
+          };
+        }
+      }
+    }
+
+    if (m.isAdmin) {
+      const [{ rows: invites }, { rows: rules }] = await Promise.all([
+        db.query(
+          `SELECT i.*, u.display_name AS creator FROM invites i JOIN users u ON u.id = i.created_by
+            WHERE i.group_id = $1 ORDER BY i.created_at DESC LIMIT 50`,
+          [groupId],
+        ),
+        db.query(`SELECT id, a, b, kind FROM rules WHERE group_id = $1`, [groupId]),
+      ]);
+      view.invites = invites.map((i) => ({
+        code: i.code,
+        createdAt: ms(i.created_at),
+        expiresAt: ms(i.expires_at),
+        maxUses: i.max_uses,
+        uses: i.uses,
+        createdBy: i.creator,
+        status: inviteStatus({ ...i, expires_at: ms(i.expires_at) }),
+      }));
+      view.rules = rules;
+    }
+    return view;
+  }
+
+  // Konteyner sağlık kontrolü: veritabanına ulaşılabiliyor mu?
+  router.get('/api/health', async () => {
+    await pool.query('SELECT 1');
+    return { ok: true };
+  });
+
+  // ---------- kimlik ----------
+
+  router.post('/api/auth/register', async (ctx) => {
+    if (!authLimit(`reg:${ctx.ip}`)) throw tooMany();
+    const name = username(ctx.body.username);
+    const pass = password(ctx.body.password);
+    const displayName = text(ctx.body.displayName ?? name, { field: 'Görünen ad', max: 30 });
+    const result = await tx(pool, async (c) => {
+      const { rows: exists } = await c.query(`SELECT 1 FROM users WHERE lower(username) = lower($1)`, [
+        name,
+      ]);
+      if (exists[0]) throw conflict('Bu kullanıcı adı alınmış. Başka bir ad dene.');
+      const { rows } = await c.query(
+        `INSERT INTO users (username, display_name, pass_hash) VALUES ($1, $2, $3) RETURNING id`,
+        [name, displayName, hashPassword(pass)],
+      );
+      const token = await startSession(c, rows[0].id);
+      return { token, user: { id: rows[0].id, username: name, displayName } };
+    });
+    return [201, result];
+  });
+
+  router.post('/api/auth/login', async (ctx) => {
+    if (!authLimit(`login:${ctx.ip}`)) throw tooMany();
+    const name = String(ctx.body.username ?? '').trim();
+    const pass = String(ctx.body.password ?? '');
+    const { rows } = await pool.query(
+      `SELECT id, username, display_name, pass_hash FROM users WHERE lower(username) = lower($1)`,
+      [name],
+    );
+    if (!rows[0] || !verifyPassword(pass, rows[0].pass_hash)) {
+      throw unauthorized('Kullanıcı adı ya da şifre hatalı.');
+    }
+    const token = await startSession(pool, rows[0].id);
+    return {
+      token,
+      user: { id: rows[0].id, username: rows[0].username, displayName: rows[0].display_name },
+    };
+  });
+
+  router.post('/api/auth/logout', async (ctx) => {
+    const user = await currentUser(ctx, { required: false });
+    if (user) await pool.query(`DELETE FROM sessions WHERE token_hash = $1`, [hashToken(user.token)]);
+    return { ok: true };
+  });
+
+  router.get('/api/me', async (ctx) => {
+    const user = await currentUser(ctx);
+    const { rows } = await pool.query(
+      `SELECT g.id, g.name, m.role,
+              (SELECT count(*) FROM memberships x WHERE x.group_id = g.id)::int AS member_count,
+              (SELECT row_to_json(t) FROM (
+                 SELECT starts_at, place FROM matches WHERE group_id = g.id AND status = 'open'
+               ) t) AS next_match
+         FROM memberships m JOIN groups g ON g.id = m.group_id
+        WHERE m.user_id = $1 ORDER BY g.created_at`,
+      [user.id],
+    );
+    return {
+      user: { id: user.id, username: user.username, displayName: user.displayName },
+      groups: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        role: r.role,
+        memberCount: r.member_count,
+        nextMatch: r.next_match
+          ? { startsAt: ms(r.next_match.starts_at), place: r.next_match.place }
+          : null,
+      })),
+    };
+  });
+
+  router.patch('/api/me', async (ctx) => {
+    const user = await currentUser(ctx);
+    const displayName = text(ctx.body.displayName, { field: 'Görünen ad', max: 30 });
+    await pool.query(`UPDATE users SET display_name = $1 WHERE id = $2`, [displayName, user.id]);
+    return { user: { id: user.id, username: user.username, displayName } };
+  });
+
+  // ---------- grup ----------
+
+  router.post('/api/groups', async (ctx) => {
+    const user = await currentUser(ctx);
+    const name = text(ctx.body.name, { field: 'Grup adı', max: 40 });
+    const playing = ctx.body.playing !== false;
+    const groupId = await tx(pool, async (c) => {
+      const { rows } = await c.query(
+        `INSERT INTO groups (name, owner_id) VALUES ($1, $2) RETURNING id`,
+        [name, user.id],
+      );
+      const id = rows[0].id;
+      let playerId = null;
+      if (playing) {
+        const role = ctx.body.role ? oneOf(ctx.body.role, ROLE_IDS, 'Mevki') : 'her';
+        const score = ctx.body.score != null ? int(ctx.body.score, { field: 'Puan', min: 1, max: 99 }) : 70;
+        const { rows: p } = await c.query(
+          `INSERT INTO players (group_id, name, score, role) VALUES ($1, $2, $3, $4) RETURNING id`,
+          [id, user.displayName, score, role],
+        );
+        playerId = p[0].id;
+      }
+      await c.query(
+        `INSERT INTO memberships (group_id, user_id, role, player_id) VALUES ($1, $2, 'admin', $3)`,
+        [id, user.id, playerId],
+      );
+      return id;
+    });
+    return [201, await groupView(pool, groupId, user.id)];
+  });
+
+  router.get('/api/groups/:id', async (ctx) => {
+    const user = await currentUser(ctx);
+    return groupView(pool, ctx.params.id, user.id);
+  });
+
+  router.patch('/api/groups/:id', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, async (c) => {
+      if (ctx.body.name != null) {
+        const name = text(ctx.body.name, { field: 'Grup adı', max: 40 });
+        await c.query(`UPDATE groups SET name = $1 WHERE id = $2`, [name, ctx.params.id]);
+      }
+      if (ctx.body.showScores != null) {
+        await c.query(`UPDATE groups SET show_scores = $1 WHERE id = $2`, [
+          Boolean(ctx.body.showScores),
+          ctx.params.id,
+        ]);
+      }
+    });
+  });
+
+  router.delete('/api/groups/:id', async (ctx) => {
+    const { m } = await requireMember(ctx);
+    if (!m.isOwner) throw forbidden('Grubu yalnız kuran kişi silebilir.');
+    await pool.query(`DELETE FROM groups WHERE id = $1`, [ctx.params.id]);
+    return { ok: true };
+  });
+
+  router.post('/api/groups/:id/leave', async (ctx) => {
+    const { user, m } = await requireMember(ctx);
+    if (m.isOwner) {
+      throw conflict('Grubu kuran kişi ayrılamaz. Önce grubu sil ya da başka birine devret.');
+    }
+    await tx(pool, async (c) => {
+      await c.query(`DELETE FROM memberships WHERE group_id = $1 AND user_id = $2`, [
+        ctx.params.id,
+        user.id,
+      ]);
+      await hub.bump(c, ctx.params.id);
+    });
+    return { ok: true };
+  });
+
+  // Gruptaki oyuncu kaydını sahiplen (ya da yeni kayıt aç).
+  router.put('/api/groups/:id/me/player', async (ctx) => {
+    const { user, m } = await requireMember(ctx);
+    return mutate(ctx, user, async (c) => {
+      let playerId = null;
+      if (ctx.body.playerId) {
+        await playerInGroup(c, ctx.params.id, ctx.body.playerId);
+        const { rows } = await c.query(
+          `SELECT user_id FROM memberships WHERE player_id = $1 AND user_id <> $2`,
+          [ctx.body.playerId, user.id],
+        );
+        if (rows[0]) throw conflict('Bu oyuncu kaydı başka bir üyeye bağlı.');
+        playerId = ctx.body.playerId;
+      } else if (ctx.body.create) {
+        if (m.playerId) throw conflict('Zaten bir oyuncu kaydın var.');
+        const role = oneOf(ctx.body.create.role ?? 'her', ROLE_IDS, 'Mevki');
+        const { rows } = await c.query(
+          `INSERT INTO players (group_id, name, score, role) VALUES ($1, $2, 60, $3) RETURNING id`,
+          [ctx.params.id, user.displayName, role],
+        );
+        playerId = rows[0].id;
+      }
+      await c.query(`UPDATE memberships SET player_id = $1 WHERE group_id = $2 AND user_id = $3`, [
+        playerId,
+        ctx.params.id,
+        user.id,
+      ]);
+    });
+  });
+
+  // ---------- üyeler ----------
+
+  router.patch('/api/groups/:id/members/:uid', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const role = oneOf(ctx.body.role, ['admin', 'member'], 'Rol');
+    const target = await membership(pool, ctx.params.id, uuid(ctx.params.uid));
+    if (target.isOwner) throw conflict('Grubu kuran kişinin yetkisi değiştirilemez.');
+    return mutate(ctx, user, (c) =>
+      c.query(`UPDATE memberships SET role = $1 WHERE group_id = $2 AND user_id = $3`, [
+        role,
+        ctx.params.id,
+        ctx.params.uid,
+      ]),
+    );
+  });
+
+  router.delete('/api/groups/:id/members/:uid', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    if (ctx.params.uid === user.id) throw badRequest('Kendini çıkarmak için gruptan ayrıl.');
+    const target = await membership(pool, ctx.params.id, uuid(ctx.params.uid));
+    if (target.isOwner) throw conflict('Grubu kuran kişi çıkarılamaz.');
+    return mutate(ctx, user, (c) =>
+      c.query(`DELETE FROM memberships WHERE group_id = $1 AND user_id = $2`, [
+        ctx.params.id,
+        ctx.params.uid,
+      ]),
+    );
+  });
+
+  // ---------- oyuncular ----------
+
+  function playerFields(body, { partial = false } = {}) {
+    const out = {};
+    if (!partial || body.name != null) out.name = text(body.name, { field: 'Oyuncu adı', max: 30 });
+    if (!partial || body.score != null) out.score = int(body.score, { field: 'Puan', min: 1, max: 99 });
+    if (!partial || body.role != null) out.role = oneOf(body.role, ROLE_IDS, 'Mevki');
+    return out;
+  }
+
+  router.post('/api/groups/:id/players', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const p = playerFields(ctx.body);
+    return mutate(ctx, user, (c) =>
+      c.query(`INSERT INTO players (group_id, name, score, role) VALUES ($1, $2, $3, $4)`, [
+        ctx.params.id,
+        p.name,
+        p.score,
+        p.role,
+      ]),
+    );
+  });
+
+  router.patch('/api/groups/:id/players/:pid', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const p = playerFields(ctx.body, { partial: true });
+    return mutate(ctx, user, async (c) => {
+      await playerInGroup(c, ctx.params.id, ctx.params.pid);
+      const sets = Object.keys(p).map((k, i) => `${k} = $${i + 3}`);
+      if (!sets.length) return;
+      await c.query(`UPDATE players SET ${sets.join(', ')} WHERE id = $1 AND group_id = $2`, [
+        ctx.params.pid,
+        ctx.params.id,
+        ...Object.values(p),
+      ]);
+    });
+  });
+
+  // Silme = arşivleme. Geçmiş maçlarda adı görünmeye devam eder.
+  router.delete('/api/groups/:id/players/:pid', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, async (c) => {
+      await playerInGroup(c, ctx.params.id, ctx.params.pid);
+      await c.query(`UPDATE players SET archived_at = now() WHERE id = $1`, [ctx.params.pid]);
+      await c.query(`UPDATE memberships SET player_id = NULL WHERE player_id = $1`, [ctx.params.pid]);
+      await c.query(`DELETE FROM rules WHERE a = $1 OR b = $1`, [ctx.params.pid]);
+      await c.query(
+        `DELETE FROM match_attendance WHERE player_id = $1
+           AND match_id IN (SELECT id FROM matches WHERE group_id = $2 AND status = 'open')`,
+        [ctx.params.pid, ctx.params.id],
+      );
+      await c.query(
+        `DELETE FROM match_lineup WHERE player_id = $1
+           AND match_id IN (SELECT id FROM matches WHERE group_id = $2 AND status = 'open')`,
+        [ctx.params.pid, ctx.params.id],
+      );
+    });
+  });
+
+  // ---------- kurallar ----------
+
+  router.post('/api/groups/:id/rules', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const kind = oneOf(ctx.body.kind, ['together', 'apart'], 'Kural');
+    if (ctx.body.a === ctx.body.b) throw badRequest('İki farklı oyuncu seç.');
+    return mutate(ctx, user, async (c) => {
+      await playerInGroup(c, ctx.params.id, ctx.body.a);
+      await playerInGroup(c, ctx.params.id, ctx.body.b);
+      await c.query(
+        `INSERT INTO rules (group_id, a, b, kind) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (group_id, least(a, b), greatest(a, b)) DO UPDATE SET kind = EXCLUDED.kind`,
+        [ctx.params.id, ctx.body.a, ctx.body.b, kind],
+      );
+    });
+  });
+
+  router.delete('/api/groups/:id/rules/:rid', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, (c) =>
+      c.query(`DELETE FROM rules WHERE id = $1 AND group_id = $2`, [uuid(ctx.params.rid), ctx.params.id]),
+    );
+  });
+
+  // ---------- davetler ----------
+
+  router.post('/api/groups/:id/invites', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const parsed = parseInviteRequest(ctx.body);
+    if (!parsed.ok) throw badRequest(parsed.error);
+    let code;
+    const view = await mutate(ctx, user, async (c) => {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        code = newInviteCode();
+        const { rowCount } = await c.query(
+          `INSERT INTO invites (code, group_id, created_by, expires_at, max_uses)
+           VALUES ($1, $2, $3, $4, $5) ON CONFLICT (code) DO NOTHING`,
+          [code, ctx.params.id, user.id, new Date(parsed.expiresAt), parsed.maxUses],
+        );
+        if (rowCount) return;
+      }
+      throw new HttpError(500, 'Davet kodu üretilemedi, tekrar dene.');
+    });
+    return [201, { code, group: view }];
+  });
+
+  router.delete('/api/groups/:id/invites/:code', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, (c) =>
+      c.query(
+        `UPDATE invites SET revoked_at = now() WHERE code = $1 AND group_id = $2 AND revoked_at IS NULL`,
+        [normalizeInviteCode(ctx.params.code), ctx.params.id],
+      ),
+    );
+  });
+
+  // Giriş yapmadan da önizlenebilir: "X grubuna davet edildin".
+  router.get('/api/invites/:code', async (ctx) => {
+    if (!inviteLimit(`inv:${ctx.ip}`)) throw tooMany();
+    const code = normalizeInviteCode(ctx.params.code);
+    const { rows } = await pool.query(
+      `SELECT i.*, g.name AS group_name,
+              (SELECT count(*) FROM memberships m WHERE m.group_id = g.id)::int AS member_count
+         FROM invites i JOIN groups g ON g.id = i.group_id WHERE i.code = $1`,
+      [code],
+    );
+    if (!rows[0]) throw notFound(STATUS_MESSAGES.not_found);
+    const inv = rows[0];
+    const status = inviteStatus({ ...inv, expires_at: ms(inv.expires_at) });
+    const out = {
+      code,
+      status,
+      message: STATUS_MESSAGES[status] ?? null,
+      expiresAt: ms(inv.expires_at),
+      group: { name: inv.group_name, memberCount: inv.member_count },
+      alreadyMember: false,
+      unclaimedPlayers: [],
+    };
+    const user = await currentUser(ctx, { required: false });
+    if (user && status === 'active') {
+      const { rows: mem } = await pool.query(
+        `SELECT 1 FROM memberships WHERE group_id = $1 AND user_id = $2`,
+        [inv.group_id, user.id],
+      );
+      out.alreadyMember = Boolean(mem[0]);
+      if (out.alreadyMember) out.groupId = inv.group_id;
+      const { rows: free } = await pool.query(
+        `SELECT p.id, p.name, p.role FROM players p
+          WHERE p.group_id = $1 AND p.archived_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.player_id = p.id)
+          ORDER BY lower(p.name)`,
+        [inv.group_id],
+      );
+      out.unclaimedPlayers = free;
+    }
+    return out;
+  });
+
+  router.post('/api/invites/:code/join', async (ctx) => {
+    if (!inviteLimit(`join:${ctx.ip}`)) throw tooMany();
+    const user = await currentUser(ctx);
+    const code = normalizeInviteCode(ctx.params.code);
+    const groupId = await tx(pool, async (c) => {
+      const { rows } = await c.query(`SELECT * FROM invites WHERE code = $1 FOR UPDATE`, [code]);
+      if (!rows[0]) throw notFound(STATUS_MESSAGES.not_found);
+      const inv = rows[0];
+      const { rows: mem } = await c.query(
+        `SELECT 1 FROM memberships WHERE group_id = $1 AND user_id = $2`,
+        [inv.group_id, user.id],
+      );
+      if (mem[0]) return inv.group_id; // zaten üye: kod hakkı harcanmaz
+      const status = inviteStatus({ ...inv, expires_at: ms(inv.expires_at) });
+      if (status !== 'active') throw new HttpError(410, STATUS_MESSAGES[status], status);
+
+      let playerId = null;
+      if (ctx.body.playerId) {
+        await playerInGroup(c, inv.group_id, ctx.body.playerId);
+        const { rows: taken } = await c.query(`SELECT 1 FROM memberships WHERE player_id = $1`, [
+          ctx.body.playerId,
+        ]);
+        if (taken[0]) throw conflict('Bu oyuncu kaydı başka bir üyeye bağlı. Listeden başka birini seç.');
+        playerId = ctx.body.playerId;
+      } else if (ctx.body.role) {
+        const role = oneOf(ctx.body.role, ROLE_IDS, 'Mevki');
+        const { rows: p } = await c.query(
+          `INSERT INTO players (group_id, name, score, role) VALUES ($1, $2, 60, $3) RETURNING id`,
+          [inv.group_id, user.displayName, role],
+        );
+        playerId = p[0].id;
+      }
+      await c.query(
+        `INSERT INTO memberships (group_id, user_id, role, player_id) VALUES ($1, $2, 'member', $3)`,
+        [inv.group_id, user.id, playerId],
+      );
+      await c.query(`UPDATE invites SET uses = uses + 1 WHERE code = $1`, [code]);
+      await hub.bump(c, inv.group_id);
+      return inv.group_id;
+    });
+    return { groupId };
+  });
+
+  // ---------- maçlar ----------
+
+  function matchFields(body, { partial }) {
+    const out = {};
+    if (!partial || body.startsAt !== undefined) out.starts_at = optionalDate(body.startsAt, 'Maç zamanı');
+    if (!partial || body.place !== undefined) out.place = optionalText(body.place, { field: 'Saha', max: 60 });
+    if (!partial || body.capacity !== undefined) {
+      out.capacity = int(body.capacity ?? 14, { field: 'Kontenjan', min: 4, max: 30 });
+    }
+    if (Array.isArray(body.teams)) {
+      body.teams.slice(0, 2).forEach((t, i) => {
+        const side = i === 0 ? 'a' : 'b';
+        if (t?.name != null) out[`team_${side}_name`] = text(t.name, { field: 'Takım adı', max: 24 });
+        if (t?.color != null) out[`team_${side}_color`] = oneOf(t.color, COLOR_IDS, 'Takım rengi');
+      });
+    }
+    return out;
+  }
+
+  router.post('/api/groups/:id/matches', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const f = matchFields(ctx.body, { partial: false });
+    return [
+      201,
+      await mutate(ctx, user, async (c) => {
+        const { rows } = await c.query(
+          `SELECT 1 FROM matches WHERE group_id = $1 AND status = 'open'`,
+          [ctx.params.id],
+        );
+        if (rows[0]) throw conflict('Açık bir maç zaten var. Önce onun sonucunu gir ya da iptal et.');
+        // Takım adları/renkleri bir önceki maçtan devralınır.
+        const { rows: prev } = await c.query(
+          `SELECT team_a_name, team_a_color, team_b_name, team_b_color FROM matches
+            WHERE group_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [ctx.params.id],
+        );
+        const base = prev[0] ?? {
+          team_a_name: DEFAULT_TEAMS[0].name,
+          team_a_color: DEFAULT_TEAMS[0].color,
+          team_b_name: DEFAULT_TEAMS[1].name,
+          team_b_color: DEFAULT_TEAMS[1].color,
+        };
+        const v = { ...base, ...f };
+        await c.query(
+          `INSERT INTO matches (group_id, starts_at, place, capacity,
+                                team_a_name, team_a_color, team_b_name, team_b_color)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            ctx.params.id,
+            v.starts_at,
+            v.place,
+            v.capacity,
+            v.team_a_name,
+            v.team_a_color,
+            v.team_b_name,
+            v.team_b_color,
+          ],
+        );
+      }),
+    ];
+  });
+
+  router.patch('/api/groups/:id/matches/:mid', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const f = matchFields(ctx.body, { partial: true });
+    return mutate(ctx, user, async (c) => {
+      const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
+      if (match.status === 'cancelled') throw conflict('İptal edilmiş maç değiştirilemez.');
+      const keys = Object.keys(f);
+      if (!keys.length) return;
+      await c.query(
+        `UPDATE matches SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`,
+        [match.id, ...Object.values(f)],
+      );
+    });
+  });
+
+  router.post('/api/groups/:id/matches/:mid/cancel', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, async (c) => {
+      const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
+      if (match.status !== 'open') throw conflict('Yalnız açık maç iptal edilebilir.');
+      await c.query(`UPDATE matches SET status = 'cancelled' WHERE id = $1`, [match.id]);
+    });
+  });
+
+  router.put('/api/groups/:id/matches/:mid/attendance/:pid', async (ctx) => {
+    const { user, m } = await requireMember(ctx);
+    if (!m.isAdmin && m.playerId !== ctx.params.pid) {
+      throw forbidden('Yalnız kendi katılımını değiştirebilirsin.');
+    }
+    return mutate(ctx, user, async (c) => {
+      const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
+      if (match.status !== 'open') throw conflict('Bu maçın katılımı kapandı.');
+      await playerInGroup(c, ctx.params.id, ctx.params.pid);
+      const going = ctx.body.going;
+      if (going === null || going === undefined) {
+        await c.query(`DELETE FROM match_attendance WHERE match_id = $1 AND player_id = $2`, [
+          match.id,
+          ctx.params.pid,
+        ]);
+        return;
+      }
+      // Fikir değiştirmeyen sırasını korur; "gelemiyorum"dan "geliyorum"a dönen sona yazılır.
+      await c.query(
+        `INSERT INTO match_attendance (match_id, player_id, going) VALUES ($1, $2, $3)
+         ON CONFLICT (match_id, player_id) DO UPDATE
+           SET going = EXCLUDED.going,
+               responded_at = CASE WHEN match_attendance.going = EXCLUDED.going
+                                   THEN match_attendance.responded_at ELSE now() END`,
+        [match.id, ctx.params.pid, Boolean(going)],
+      );
+    });
+  });
+
+  router.put('/api/groups/:id/matches/:mid/lineup', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, async (c) => {
+      const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
+      if (match.status !== 'open') throw conflict('Oynanmış ya da iptal edilmiş maçın kadrosu değiştirilemez.');
+      await c.query(`DELETE FROM match_lineup WHERE match_id = $1`, [match.id]);
+      const lineup = ctx.body.lineup;
+      if (!lineup) {
+        await c.query(`UPDATE matches SET lineup_meta = NULL WHERE id = $1`, [match.id]);
+        return;
+      }
+      if (!Array.isArray(lineup.teams) || lineup.teams.length !== 2) {
+        throw badRequest('Kadro iki takımdan oluşmalı.');
+      }
+      const { rows: players } = await c.query(
+        `SELECT id, score FROM players WHERE group_id = $1 AND archived_at IS NULL`,
+        [ctx.params.id],
+      );
+      const scoreOf = Object.fromEntries(players.map((p) => [p.id, p.score]));
+      const seen = new Set();
+      const values = [];
+      lineup.teams.forEach((team, t) => {
+        for (const row of ROW_IDS) {
+          const ids = team?.slots?.[row] ?? [];
+          if (!Array.isArray(ids) || ids.length > 15) throw badRequest('Kadro geçersiz.');
+          ids.forEach((pid, idx) => {
+            if (!(pid in scoreOf)) throw badRequest('Kadroda bu gruba ait olmayan bir oyuncu var.');
+            if (seen.has(pid)) throw badRequest('Bir oyuncu kadroda iki kez yer alamaz.');
+            seen.add(pid);
+            values.push([match.id, pid, t, row, idx, scoreOf[pid]]);
+          });
+        }
+      });
+      for (const v of values) {
+        await c.query(
+          `INSERT INTO match_lineup (match_id, player_id, team, row, idx, score_snapshot)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          v,
+        );
+      }
+      const meta = lineup.meta ?? {};
+      await c.query(`UPDATE matches SET lineup_meta = $2 WHERE id = $1`, [
+        match.id,
+        JSON.stringify({
+          exact: Boolean(meta.exact),
+          scoreDiff: Number(meta.scoreDiff) || 0,
+          alternatives: Number(meta.alternatives) || 0,
+          key: typeof meta.key === 'string' ? meta.key.slice(0, 2400) : '',
+          brokenRules: Number(meta.brokenRules) || 0,
+          // Elle yapılan takaslarda kura zamanı korunur: sahadaki kartlar yeniden dağıtılmaz.
+          drawnAt: meta.keepDraw && Number(meta.drawnAt) ? Number(meta.drawnAt) : Date.now(),
+        }),
+      ]);
+      // Takım adları/renkleri kadroyla birlikte güncellenebilir.
+      const f = matchFields({ teams: lineup.teams }, { partial: true });
+      const keys = Object.keys(f);
+      if (keys.length) {
+        await c.query(
+          `UPDATE matches SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`,
+          [match.id, ...Object.values(f)],
+        );
+      }
+    });
+  });
+
+  router.post('/api/groups/:id/matches/:mid/result', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const scoreA = int(ctx.body.scoreA, { field: 'Skor', min: 0, max: 99 });
+    const scoreB = int(ctx.body.scoreB, { field: 'Skor', min: 0, max: 99 });
+    const goals = ctx.body.goals ?? {};
+    return mutate(ctx, user, async (c) => {
+      const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
+      if (match.status === 'cancelled') throw conflict('İptal edilmiş maça sonuç girilemez.');
+      const rows = await lineupOf(c, match.id);
+      if (!rows.length) throw conflict('Sonuç girmeden önce takımları kur.');
+      const inLineup = new Map(rows.map((r) => [r.player_id, r.team]));
+      const goalSum = [0, 0];
+      for (const [pid, n] of Object.entries(goals)) {
+        if (!inLineup.has(pid)) throw badRequest('Gol atan oyuncu bu maçın kadrosunda değil.');
+        const count = int(n, { field: 'Gol sayısı', min: 0, max: 50 });
+        goalSum[inLineup.get(pid)] += count;
+      }
+      if (goalSum[0] > scoreA || goalSum[1] > scoreB) {
+        throw badRequest('Oyunculara yazılan goller takımın skorundan fazla olamaz.');
+      }
+      await c.query(`UPDATE match_lineup SET goals = 0 WHERE match_id = $1`, [match.id]);
+      for (const [pid, n] of Object.entries(goals)) {
+        await c.query(`UPDATE match_lineup SET goals = $3 WHERE match_id = $1 AND player_id = $2`, [
+          match.id,
+          pid,
+          Number(n),
+        ]);
+      }
+      await c.query(
+        `UPDATE matches SET score_a = $2, score_b = $3, status = 'played',
+                played_at = COALESCE(played_at, now()) WHERE id = $1`,
+        [match.id, scoreA, scoreB],
+      );
+    });
+  });
+
+  router.get('/api/groups/:id/matches', async (ctx) => {
+    await requireMember(ctx);
+    const before = ctx.url.searchParams.get('before');
+    const { rows } = await pool.query(
+      `SELECT * FROM matches WHERE group_id = $1 AND status = 'played'
+         AND ($2::timestamptz IS NULL OR played_at < $2)
+       ORDER BY played_at DESC LIMIT 20`,
+      [ctx.params.id, before ? new Date(Number(before)) : null],
+    );
+    const ids = rows.map((r) => r.id);
+    const [ratings, { rows: lineups }] = await Promise.all([
+      ratingAggregates(pool, ids),
+      pool.query(`SELECT * FROM match_lineup WHERE match_id = ANY($1::uuid[])`, [ids]),
+    ]);
+    return {
+      matches: rows.map((m) =>
+        matchSummary(
+          m,
+          lineups.filter((l) => l.match_id === m.id),
+          ratings.get(m.id),
+        ),
+      ),
+      hasMore: rows.length === 20,
+    };
+  });
+
+  router.get('/api/groups/:id/matches/:mid', async (ctx) => {
+    const { m } = await requireMember(ctx);
+    const match = await matchInGroup(pool, ctx.params.id, ctx.params.mid);
+    const rows = await lineupOf(pool, match.id);
+    const ratings = (await ratingAggregates(pool, [match.id])).get(match.id) ?? {};
+    const { rows: names } = await pool.query(
+      `SELECT id, name, role FROM players WHERE id = ANY($1::uuid[])`,
+      [rows.map((r) => r.player_id)],
+    );
+    const { rows: group } = await pool.query(`SELECT show_scores FROM groups WHERE id = $1`, [
+      ctx.params.id,
+    ]);
+    const showScores = m.isAdmin || group[0].show_scores;
+    let myRatings = {};
+    const played = m.playerId && rows.some((r) => r.player_id === m.playerId);
+    if (played) {
+      const { rows: mine } = await pool.query(
+        `SELECT ratee_id, score FROM match_ratings WHERE match_id = $1 AND rater_id = $2`,
+        [match.id, m.playerId],
+      );
+      myRatings = Object.fromEntries(mine.map((r) => [r.ratee_id, r.score]));
+    }
+    const rateUntil = match.played_at ? ms(match.played_at) + RATING_WINDOW_MS : null;
+    return {
+      ...matchSummary(match, rows, ratings),
+      capacity: match.capacity,
+      lineup: { teams: lineupToTeams(match, rows), meta: match.lineup_meta ?? {} },
+      players: names.map((p) => ({
+        id: p.id,
+        name: p.name,
+        role: p.role,
+        score: showScores ? rows.find((r) => r.player_id === p.id)?.score_snapshot ?? null : null,
+      })),
+      goals: Object.fromEntries(rows.filter((r) => r.goals).map((r) => [r.player_id, r.goals])),
+      ratings,
+      myRatings,
+      myPlayerId: m.playerId ?? null,
+      canRate: Boolean(played && match.status === 'played' && Date.now() < rateUntil),
+      rateUntil,
+    };
+  });
+
+  router.put('/api/groups/:id/matches/:mid/ratings', async (ctx) => {
+    const { user, m } = await requireMember(ctx);
+    if (!m.playerId) throw forbidden('Puan vermek için gruptaki oyuncu kaydını seçmelisin.');
+    const entries = Object.entries(ctx.body.ratings ?? {});
+    if (!entries.length) throw badRequest('En az bir oyuncuya puan ver.');
+    await tx(pool, async (c) => {
+      const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
+      if (match.status !== 'played') throw conflict('Puanlama maç oynandıktan sonra açılır.');
+      if (Date.now() - ms(match.played_at) > RATING_WINDOW_MS) {
+        throw conflict('Bu maçın puanlama süresi doldu.');
+      }
+      const rows = await lineupOf(c, match.id);
+      const played = new Set(rows.map((r) => r.player_id));
+      if (!played.has(m.playerId)) throw forbidden('Yalnız bu maçta oynayanlar puan verebilir.');
+      for (const [pid, score] of entries) {
+        if (pid === m.playerId) throw badRequest('Kendine puan veremezsin.');
+        if (!played.has(pid)) throw badRequest('Puan verdiğin oyuncu bu maçta oynamadı.');
+        const s = int(score, { field: 'Puan', min: 1, max: 10 });
+        await c.query(
+          `INSERT INTO match_ratings (match_id, rater_id, ratee_id, score) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (match_id, rater_id, ratee_id) DO UPDATE SET score = EXCLUDED.score, created_at = now()`,
+          [match.id, m.playerId, pid, s],
+        );
+      }
+      await hub.bump(c, ctx.params.id);
+    });
+    return groupView(pool, ctx.params.id, user.id);
+  });
+
+  router.get('/api/groups/:id/stats', async (ctx) => {
+    await requireMember(ctx);
+    const { rows: matches } = await pool.query(
+      `SELECT id, score_a, score_b, played_at FROM matches
+        WHERE group_id = $1 AND status = 'played' ORDER BY played_at DESC`,
+      [ctx.params.id],
+    );
+    const ids = matches.map((x) => x.id);
+    const [{ rows: lineups }, ratings, { rows: players }] = await Promise.all([
+      pool.query(`SELECT match_id, player_id, team, goals FROM match_lineup WHERE match_id = ANY($1::uuid[])`, [
+        ids,
+      ]),
+      ratingAggregates(pool, ids),
+      pool.query(`SELECT id, name FROM players WHERE group_id = $1`, [ctx.params.id]),
+    ]);
+    return computeStats(
+      matches.map((x) => ({
+        id: x.id,
+        playedAt: ms(x.played_at),
+        scoreA: x.score_a,
+        scoreB: x.score_b,
+        lineup: lineups
+          .filter((l) => l.match_id === x.id)
+          .map((l) => ({ playerId: l.player_id, team: l.team, goals: l.goals })),
+        ratings: ratings.get(x.id) ?? {},
+      })),
+      players,
+    );
+  });
+
+  // ---------- canlı güncelleme ----------
+
+  router.get('/api/groups/:id/events', async (ctx) => {
+    const { user } = await requireMember(ctx);
+    const { res, req } = ctx;
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    res.write(`retry: 3000\n\n`);
+    const unsubscribe = hub.subscribe(ctx.params.id, async (version) => {
+      // Gruptan çıkarılan kullanıcıya artık olay gönderme.
+      const still = await membership(pool, ctx.params.id, user.id).catch(() => null);
+      if (!still) {
+        res.write(`event: removed\ndata: 1\n\n`);
+        res.end();
+        return;
+      }
+      res.write(`event: version\ndata: ${version}\n\n`);
+    });
+    const ping = setInterval(() => res.write(`: ping\n\n`), 25_000);
+    req.on('close', () => {
+      clearInterval(ping);
+      unsubscribe();
+    });
+    return null; // yanıt açık kalır
+  });
+}
