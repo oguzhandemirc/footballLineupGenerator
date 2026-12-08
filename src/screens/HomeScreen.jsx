@@ -68,6 +68,11 @@ export function HomeScreen() {
                   <p className={`mt-1 flex items-center gap-1.5 text-sm font-semibold ${i === 0 ? '' : 'text-lime-400'}`}>
                     <Icon name="calendar" size={16} />
                     {g.nextMatch ? `${fmtKickoff(g.nextMatch.startsAt)}${g.nextMatch.place ? `, ${g.nextMatch.place}` : ''}` : 'Planlanmış maç yok'}
+                    {g.openMatches > 1 && (
+                      <span className={`rounded-full px-2 py-0.5 text-xs ${i === 0 ? 'bg-ink-950/15' : 'bg-ink-800 text-ink-200'}`}>
+                        +{g.openMatches - 1} maç
+                      </span>
+                    )}
                   </p>
                 </div>
                 <span

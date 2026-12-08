@@ -7,6 +7,7 @@ import orangeCard from '../assets/orange.webp';
 import pinkCard from '../assets/pink.webp';
 import whiteCard from '../assets/white.webp';
 import { BIB_BY_ID, ROLE_BY_ID } from '../lib/constants';
+import { photoUrl } from '../lib/photo';
 
 // Puan bantları Drag&Drop branch'indeki kartlarla aynı. Pembe kart: maçın oyuncusu.
 const TIERS = [
@@ -41,10 +42,12 @@ const SIZES = {
 
 /**
  * FIFA tarzı oyuncu kartı.
- * @param {{ player, size?, teamColor?, offPosition?, mvp?, goals?, selected?, dimmed?, rowLabel? }} props
+ * @param {{ player, size?, teamColor?, offPosition?, mvp?, goals?, selected?, dimmed?, stats? }} props
+ *   stats: lig tablosundaki satır (played, goals, mvps, winRate, avgRating, streak); verilirse kartın
+ *   alt iki sütununda gösterilir (FIFA kartındaki altı özellik yerine halı saha karnesi).
  */
 export const PlayerCard = forwardRef(function PlayerCard(
-  { player, size = 'sm', teamColor, offPosition, mvp, goals = 0, selected, dimmed, className = '', style, ...rest },
+  { player, size = 'sm', teamColor, offPosition, mvp, goals = 0, selected, dimmed, stats, className = '', style, ...rest },
   ref,
 ) {
   const s = SIZES[size];
@@ -53,6 +56,8 @@ export const PlayerCard = forwardRef(function PlayerCard(
   const role = ROLE_BY_ID[player?.role];
   const h = Math.round(s.w * 1.56);
   const shortName = shortenName(player?.name ?? '');
+  const photo = player?.photoSrc ?? photoUrl(player?.photoId);
+  const statRows = stats && size !== 'xs' && size !== 'xxs' ? cardStats(stats, size === 'lg' ? 3 : 2) : null;
 
   return (
     <div
@@ -83,12 +88,24 @@ export const PlayerCard = forwardRef(function PlayerCard(
           </span>
         )}
       </div>
-      {/* takım rengi forma */}
+      {/* fotoğraf: FIFA kartındaki gibi sağ üstte, alt kenarı ad çizgisine oturur */}
+      {photo && (
+        <img
+          src={photo}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="pointer-events-none absolute left-[30%] top-[9%] h-[43%] w-[62%] object-contain object-bottom"
+          style={{ WebkitMaskImage: FADE, maskImage: FADE }}
+        />
+      )}
+      {/* takım rengi forma: FIFA'daki kulüp armasının yeri (puanın altı) */}
       {bib && (
         <svg
           viewBox="0 0 40 40"
-          className="absolute right-[13%] top-[17%]"
-          style={{ width: s.w * 0.36, height: s.w * 0.36 }}
+          className={photo ? 'absolute left-[12%] top-[33%]' : 'absolute right-[13%] top-[17%]'}
+          style={{ width: s.w * (photo ? 0.22 : 0.36), height: s.w * (photo ? 0.22 : 0.36) }}
           aria-hidden
         >
           <path
@@ -110,6 +127,27 @@ export const PlayerCard = forwardRef(function PlayerCard(
       >
         {shortName}
       </div>
+      {/* alt iki sütun: halı saha karnesi */}
+      {statRows && (
+        <div
+          className="absolute left-[14%] right-[14%] top-[64%] grid grid-cols-2 gap-x-[10%] font-display leading-[1.2]"
+          style={{ color: tier.ink, fontSize: s.role }}
+          aria-label={statRows.flat().map((x) => `${x.label} ${x.value}`).join(', ')}
+        >
+          {statRows.map((col, i) => (
+            <div key={i}>
+              {col.map((x) => (
+                <div key={x.label} className="flex items-baseline gap-[0.4em] whitespace-nowrap">
+                  <span className="min-w-[1.3em] text-right font-extrabold">{x.value}</span>
+                  <span className="font-semibold" style={{ color: tier.sub }}>
+                    {x.label}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
       {/* alt bant: gol / maçın oyuncusu */}
       <div className="absolute inset-x-0 top-[66%] flex justify-center gap-1" style={{ color: tier.sub }}>
         {mvp && <span className="font-display font-bold uppercase" style={{ fontSize: s.role }}>Maçın oyuncusu</span>}
@@ -131,6 +169,28 @@ export const PlayerCard = forwardRef(function PlayerCard(
     </div>
   );
 });
+
+// Fotoğrafın alt kenarı karta yumuşakça karışsın (arka planı silinemeyen fotoğraflarda kare kenar görünmesin).
+const FADE = 'linear-gradient(to bottom, #000 78%, transparent 100%)';
+
+/**
+ * Kartın alt iki sütunu. Sol: maç, gol, MVP. Sağ: galibiyet yüzdesi, arkadaş puanı ortalaması, seri.
+ * Küçük kartta yalnız ilk iki satır.
+ */
+function cardStats(st, rowsPerCol) {
+  const pct = st.played ? `%${Math.round((st.winRate ?? 0) * 100)}` : '–';
+  const left = [
+    { label: 'MAÇ', value: st.played ?? 0 },
+    { label: 'GOL', value: st.goals ?? 0 },
+    { label: 'MVP', value: st.mvps ?? 0 },
+  ];
+  const right = [
+    { label: 'GAL', value: pct },
+    { label: 'ORT', value: st.avgRating != null ? st.avgRating.toLocaleString('tr-TR', { maximumFractionDigits: 1 }) : '–' },
+    { label: 'SERİ', value: st.streak ?? 0 },
+  ];
+  return [left.slice(0, rowsPerCol), right.slice(0, rowsPerCol)];
+}
 
 function shortenName(name) {
   const parts = name.trim().split(/\s+/);

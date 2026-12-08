@@ -19,7 +19,7 @@ Güncelleme: 8 Aralık 2026, v2 yeniden yazımı sonrası.
 
 1. **Şifre sıfırlama yok.** E-posta/telefon toplanmıyor; unutan kullanıcı yeni hesap açmak zorunda. Öneri: yöneticinin üyeye tek kullanımlık "giriş kodu" üretmesi.
 2. **Hatırlatma bildirimi yok.** "Maç yarın, hâlâ 3 kişi eksik" gibi push bildirimleri bağlılığı en çok artıracak özellik. PWA (manifest + service worker + Web Push) gerekir.
-3. **Tekrarlayan maç yok.** Her hafta yönetici maçı elle oluşturuyor. Öneri: "her salı 21:00" şablonu, sonuç girilince sonraki hafta otomatik açılsın.
+3. ~~**Tekrarlayan maç yok.**~~ Aralık 2026: düzenli maç (`schedules`) eklendi, grupta birden çok açık maç olabiliyor. Kalan: düzenli maçın oturumunu açmadan önce gruba bildirim (push yok).
 4. **Gerçek telefonda dokunmatik sürükleme denenmedi.** Fare ile sürükleme ve dokunarak takas tarayıcıda otomatik testle doğrulandı; dokunmatik sürükleme dnd-kit TouchSensor'a güveniyor.
 5. **Puanlamanın kuraya etkisi yok.** Oyuncuların birbirine verdiği puanlar yalnız tabloda; yöneticinin belirlediği kura puanı otomatik güncellenmiyor. Öneri: "topluluk puanına göre öner" düğmesi.
 6. **Aynı anda iki yönetici kadroyu düzenlerse** son yazan kazanır (canlı güncelleme diğerine hemen yansır ama çakışma uyarısı yok).

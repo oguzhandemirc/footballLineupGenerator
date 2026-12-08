@@ -96,6 +96,10 @@ const TYPES = {
   '.json': 'application/json',
   '.webmanifest': 'application/manifest+json',
   '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.wasm': 'application/wasm',
+  '.tflite': 'application/octet-stream',
 };
 
 /** Üretimde dist/ klasörünü sunar; bilinmeyen yollar index.html'e düşer. */
@@ -111,10 +115,48 @@ export async function serveStatic(root, req, res) {
     if (!info) return false;
   }
   const immutable = file.includes(`${sep}assets${sep}`);
-  res.writeHead(200, {
+  const headers = {
     'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
     'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-  });
-  createReadStream(file).pipe(res);
+    'accept-ranges': 'bytes',
+  };
+  // Safari videoyu yalnız parça parça (Range) isteyerek oynatır.
+  const range = parseRange(req.headers.range, info.size);
+  if (range === 'invalid') {
+    res.writeHead(416, { 'content-range': `bytes */${info.size}` });
+    res.end();
+    return true;
+  }
+  if (range) {
+    res.writeHead(206, {
+      ...headers,
+      'content-range': `bytes ${range.start}-${range.end}/${info.size}`,
+      'content-length': range.end - range.start + 1,
+    });
+    if (req.method === 'HEAD') res.end();
+    else createReadStream(file, range).pipe(res);
+    return true;
+  }
+  res.writeHead(200, { ...headers, 'content-length': info.size });
+  if (req.method === 'HEAD') res.end();
+  else createReadStream(file).pipe(res);
   return true;
+}
+
+/** "bytes=0-1023", "bytes=500-", "bytes=-500" → { start, end }; tek aralık desteklenir. */
+export function parseRange(header, size) {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return 'invalid';
+  let start;
+  let end;
+  if (m[1] === '') {
+    start = Math.max(0, size - Number(m[2]));
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (start > end || start >= size) return 'invalid';
+  return { start, end };
 }

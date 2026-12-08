@@ -6,23 +6,122 @@ import { Pitch } from '../../components/Pitch';
 import { Button, Empty, Field, Icon, IconButton, Segmented, Sheet, TeamBadge, useToast } from '../../components/ui';
 import { balanceTeams } from '../../lib/balance';
 import { BIB_COLORS, ROWS } from '../../lib/constants';
-import { fmtKickoff, fmtNum, fromLocalInput, toLocalInput } from '../../lib/format';
+import { WEEKDAYS, capitalize, fmtKickoff, fmtMinute, fmtNum, fmtSchedule, fmtWeekday, fromLocalInput, toLocalInput } from '../../lib/format';
 import { arrangeTeam, balanceVerdict, swapSlots } from '../../lib/lineup';
 import { lineupText } from '../../lib/share';
 import { randomTeamName } from '../../lib/teamNames';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function MatchTab({ group, run, setGroup, playersById, openMatch }) {
+const GRACE_MS = 3 * 60 * 60 * 1000;
+const isPast = (m) => m.startsAt != null && m.startsAt < Date.now() - GRACE_MS;
+
+/** Grup bir oyuncu havuzu: farklı günlerde birden çok açık maç olabilir. Varsayılan: sıradaki. */
+function defaultMatch(matches) {
+  return matches.find((m) => !isPast(m)) ?? matches[0] ?? null;
+}
+
+export function MatchTab(props) {
+  const { group, run } = props;
   const toast = useToast();
-  const { me, match } = group;
+  const [selectedId, setSelectedId] = useState(null);
+  const [newOpen, setNewOpen] = useState(false);
+  const matches = group.matches ?? [];
+  const match = matches.find((m) => m.id === selectedId) ?? defaultMatch(matches);
+
+  async function create({ repeat, ...body }) {
+    const view = await run('POST', repeat ? '/schedules' : '/matches', body);
+    const known = new Set(matches.map((m) => m.id));
+    const added = view?.matches?.find((m) => !known.has(m.id));
+    if (added) setSelectedId(added.id);
+    toast(repeat ? 'Düzenli maç kuruldu. Her hafta kendiliğinden açılacak.' : 'Maç oluşturuldu. Gruba haber ver!');
+  }
+
+  return (
+    <>
+      {matches.length > 0 && (matches.length > 1 || group.me.isAdmin) && (
+        <MatchSwitcher
+          matches={matches}
+          activeId={match?.id}
+          onSelect={setSelectedId}
+          onAdd={group.me.isAdmin ? () => setNewOpen(true) : undefined}
+          schedules={group.schedules ?? []}
+        />
+      )}
+      {match ? (
+        <MatchView key={match.id} {...props} match={match} />
+      ) : (
+        <NoMatch {...props} onCreate={() => setNewOpen(true)} />
+      )}
+      <MatchFormSheet open={newOpen} onClose={() => setNewOpen(false)} match={null} onSubmit={create} />
+    </>
+  );
+}
+
+function MatchSwitcher({ matches, activeId, onSelect, onAdd, schedules }) {
+  const scheduled = new Set(schedules.map((s) => s.id));
+  return (
+    <div className="no-scrollbar -mx-4 mb-6 flex gap-2 overflow-x-auto px-4 pb-1" role="tablist" aria-label="Açık maçlar">
+      {matches.map((m) => {
+        const on = m.id === activeId;
+        const going = m.attendance.filter((a) => a.going).length;
+        return (
+          <button
+            key={m.id}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            onClick={() => onSelect(m.id)}
+            className={`relative flex shrink-0 items-center gap-2 rounded-full py-2 pl-3 pr-4 text-left transition-colors ${
+              on ? 'text-ink-950' : 'bg-ink-900 text-ink-200 hover:bg-ink-800'
+            }`}
+          >
+            {on && (
+              <motion.span
+                layoutId="match-pill"
+                className="absolute inset-0 rounded-full bg-lime-400"
+                transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+              />
+            )}
+            <span className="relative">
+              <Icon name={m.scheduleId && scheduled.has(m.scheduleId) ? 'repeat' : 'calendar'} size={16} />
+            </span>
+            <span className="relative leading-tight">
+              <span className="block text-sm font-semibold">{m.startsAt ? fmtKickoff(m.startsAt) : 'Zamanı belirsiz'}</span>
+              <span className={`block text-xs ${on ? 'text-ink-800' : 'text-ink-400'}`}>
+                {isPast(m) ? 'Sonuç bekliyor' : `${Math.min(going, m.capacity)}/${m.capacity} kadroda`}
+              </span>
+            </span>
+          </button>
+        );
+      })}
+      {onAdd && (
+        <button
+          type="button"
+          onClick={onAdd}
+          className="flex shrink-0 items-center gap-2 rounded-full border border-dashed border-ink-600 px-4 text-sm font-semibold text-ink-300 hover:border-lime-400 hover:text-lime-400"
+        >
+          <Icon name="plus" size={16} />
+          Maç ekle
+        </button>
+      )}
+    </div>
+  );
+}
+
+function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
+  const toast = useToast();
+  const { me } = group;
   const [sheet, setSheet] = useState(null);
   const [drawing, setDrawing] = useState(false);
   const [history, setHistory] = useState([]);
   const [view, setView] = useState('saha');
+  const schedule = match.scheduleId ? group.schedules?.find((s) => s.id === match.scheduleId) : null;
+  /** İyimser güncelleme: yalnız bu maçın kadrosunu değiştir. */
+  const patchLineup = (lineup) =>
+    setGroup((g) => ({ ...g, matches: g.matches.map((m) => (m.id === match.id ? { ...m, lineup } : m)) }));
 
   const att = useMemo(() => {
-    if (!match) return null;
     const going = match.attendance.filter((a) => a.going).sort((x, y) => x.respondedAt - y.respondedAt);
     const squad = going.slice(0, match.capacity).map((a) => a.playerId);
     const bench = going.slice(match.capacity).map((a) => a.playerId);
@@ -31,19 +130,6 @@ export function MatchTab({ group, run, setGroup, playersById, openMatch }) {
     const silent = group.players.filter((p) => !answered.has(p.id)).map((p) => p.id);
     return { squad, bench, notGoing, silent, goingCount: going.length };
   }, [match, group.players]);
-
-  if (!match) {
-    return (
-      <NoMatch
-        group={group}
-        onCreate={() => setSheet('new')}
-        openMatch={openMatch}
-        sheet={sheet}
-        setSheet={setSheet}
-        run={run}
-      />
-    );
-  }
 
   const myStatus = me.playerId ? match.attendance.find((a) => a.playerId === me.playerId) : null;
   const mySquadIndex = me.playerId ? att.squad.indexOf(me.playerId) : -1;
@@ -97,7 +183,7 @@ export function MatchTab({ group, run, setGroup, playersById, openMatch }) {
     if (next === match.lineup) return;
     setHistory((h) => [...h.slice(-9), match.lineup]);
     // İyimser güncelleme: kart hemen yer değiştirsin, sunucu arkadan onaylasın.
-    setGroup((g) => ({ ...g, match: { ...g.match, lineup: next } }));
+    patchLineup(next);
     await saveLineup(next.teams, { ...match.lineup.meta, keepDraw: true });
   }
 
@@ -105,7 +191,7 @@ export function MatchTab({ group, run, setGroup, playersById, openMatch }) {
     const prev = history[history.length - 1];
     if (!prev) return;
     setHistory((h) => h.slice(0, -1));
-    setGroup((g) => ({ ...g, match: { ...g.match, lineup: prev } }));
+    patchLineup(prev);
     await saveLineup(prev.teams, { ...prev.meta, keepDraw: true });
   }
 
@@ -134,8 +220,19 @@ export function MatchTab({ group, run, setGroup, playersById, openMatch }) {
         {group.pendingRating && <RatingBanner pending={group.pendingRating} onOpen={() => openMatch(group.pendingRating.matchId)} />}
 
         <div>
-          <p className="display-kicker">Bu haftanın</p>
+          <p className="display-kicker">{match.startsAt ? capitalize(fmtWeekday(match.startsAt)) : 'Sıradaki'}</p>
           <h1 className="display-xl">Maçı</h1>
+          {schedule && (
+            <p className="mt-2 flex items-center gap-1.5 text-sm text-ink-300">
+              <Icon name="repeat" size={16} className="text-lime-400" />
+              Her {WEEKDAYS[schedule.weekday].toLocaleLowerCase('tr-TR')} {fmtMinute(schedule.minute)} tekrarlanıyor
+            </p>
+          )}
+          {isPast(match) && me.isAdmin && (
+            <p className="mt-2 rounded-2xl bg-paper px-4 py-2 text-sm font-medium text-ink-950">
+              Bu maçın saati geçti. Oynandıysa sonucu gir, oynanmadıysa iptal et.
+            </p>
+          )}
         </div>
 
         <MatchTicket
@@ -156,7 +253,7 @@ export function MatchTab({ group, run, setGroup, playersById, openMatch }) {
                   : `Yedektesin: ${myBenchIndex + 1}. sıradasın. Biri vazgeçerse kadroya girersin.`
                 : myStatus
                   ? 'Bu hafta gelemiyorsun.'
-                  : 'Bu haftaki maça geliyor musun?'}
+                  : 'Bu maça geliyor musun?'}
             </p>
             <div className="mt-3 grid grid-cols-2 gap-2">
               <Button
@@ -310,14 +407,13 @@ export function MatchTab({ group, run, setGroup, playersById, openMatch }) {
   );
 }
 
-function NoMatch({ group, onCreate, openMatch, sheet, setSheet, run }) {
-  const toast = useToast();
+function NoMatch({ group, onCreate, openMatch }) {
   const last = group.lastMatch;
   return (
     <div className="mx-auto max-w-xl space-y-6">
       {group.pendingRating && <RatingBanner pending={group.pendingRating} onOpen={() => openMatch(group.pendingRating.matchId)} />}
       <div>
-        <p className="display-kicker">Bu hafta</p>
+        <p className="display-kicker">Şu an açık</p>
         <h1 className="display-xl">Maç yok</h1>
       </div>
       {last && (
@@ -328,9 +424,9 @@ function NoMatch({ group, onCreate, openMatch, sheet, setSheet, run }) {
         </button>
       )}
       <div className="rounded-4xl bg-ink-900">
-        <Empty art={<EmptyGoal />} title={group.me.isAdmin ? 'Yeni haftayı başlat' : 'Maç planlanmadı'}>
+        <Empty art={<EmptyGoal />} title={group.me.isAdmin ? 'Maç planla' : 'Maç planlanmadı'}>
           {group.me.isAdmin
-            ? 'Tarihi ve sahayı gir; gruptakiler "geliyorum" desin, kontenjan dolunca kurayı çek.'
+            ? 'Tarihi ve sahayı gir; her hafta aynı gün oynuyorsanız "Her hafta" seç, maç kendiliğinden açılsın.'
             : 'Yönetici yeni maçı oluşturduğunda burada göreceksin.'}
         </Empty>
         {group.me.isAdmin && (
@@ -341,15 +437,6 @@ function NoMatch({ group, onCreate, openMatch, sheet, setSheet, run }) {
           </div>
         )}
       </div>
-      <MatchFormSheet
-        open={sheet === 'new'}
-        onClose={() => setSheet(null)}
-        match={null}
-        onSubmit={async (body) => {
-          await run('POST', '/matches', body);
-          toast('Maç oluşturuldu. Gruba haber ver!');
-        }}
-      />
     </div>
   );
 }
@@ -592,15 +679,26 @@ function MatchFormSheet({ open, onClose, match, onSubmit, onCancelMatch }) {
     startsAt: toLocalInput(match?.startsAt ?? nextWeek()),
     place: match?.place ?? '',
     capacity: match?.capacity ?? 14,
+    repeat: false,
   };
   const set = (k, v) => setForm({ ...f, [k]: v });
+  const startsAtMs = fromLocalInput(f.startsAt);
 
   async function submit(e) {
     e.preventDefault();
+    if (f.repeat && !startsAtMs) {
+      setError('Her hafta tekrarlanacak maç için gün ve saat seç.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await onSubmit({ startsAt: fromLocalInput(f.startsAt), place: f.place, capacity: Number(f.capacity) });
+      await onSubmit({
+        startsAt: startsAtMs,
+        place: f.place,
+        capacity: Number(f.capacity),
+        ...(match ? {} : { repeat: f.repeat }),
+      });
       setForm(null);
       onClose();
     } catch (err) {
@@ -636,16 +734,41 @@ function MatchFormSheet({ open, onClose, match, onSubmit, onCancelMatch }) {
         <Field label="Kontenjan" hint="Bundan fazlası yedek listesine düşer.">
           <Stepper value={Number(f.capacity)} min={4} max={30} step={2} onChange={(v) => set('capacity', v)} suffix="kişi" />
         </Field>
+        {!match && (
+          <div>
+            <span className="label">Tekrar</span>
+            <Segmented
+              value={f.repeat ? 'weekly' : 'once'}
+              onChange={(v) => set('repeat', v === 'weekly')}
+              options={[
+                { value: 'once', label: 'Tek sefer' },
+                { value: 'weekly', label: 'Her hafta' },
+              ]}
+            />
+            <p className="mt-2 text-xs text-ink-400">
+              {f.repeat && startsAtMs
+                ? `${fmtSchedule({ weekday: new Date(startsAtMs).getDay(), minute: new Date(startsAtMs).getHours() * 60 + new Date(startsAtMs).getMinutes() })}: her haftanın maçı kendiliğinden açılır, gruptakiler o maça ayrıca "geliyorum" der. Grup sekmesinden durdurabilirsin.`
+                : 'Gruptaki herkes oyuncu havuzunda; bu maça kimin geleceğini "geliyorum" diyenler belirler.'}
+            </p>
+          </div>
+        )}
+        {match?.scheduleId && (
+          <p className="flex items-start gap-2 rounded-2xl bg-ink-800 px-4 py-3 text-xs text-ink-300">
+            <Icon name="repeat" size={16} className="mt-0.5 shrink-0 text-lime-400" />
+            Bu maç düzenli maçtan açıldı. Burada yaptığın değişiklik yalnız bu haftayı etkiler; her haftayı değiştirmek için
+            Grup sekmesindeki Düzenli maçlar bölümünü kullan.
+          </p>
+        )}
         {error && <p className="text-sm text-live">{error}</p>}
         <Button type="submit" size="lg" className="w-full" loading={busy}>
-          {match ? 'Kaydet' : 'Maçı oluştur'}
+          {match ? 'Kaydet' : f.repeat ? 'Düzenli maçı kur' : 'Maçı oluştur'}
         </Button>
         {match && onCancelMatch && (
           <Button
             variant="danger"
             className="w-full"
             onClick={async () => {
-              if (!window.confirm('Bu haftaki maç iptal edilsin mi? Katılım ve kadro silinmez ama maç kapanır.')) return;
+              if (!window.confirm('Bu maç iptal edilsin mi? Katılım ve kadro silinmez ama maç kapanır.')) return;
               await onCancelMatch();
               onClose();
             }}

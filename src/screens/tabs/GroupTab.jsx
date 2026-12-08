@@ -2,6 +2,9 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../api/AuthContext';
 import { api } from '../../api/client';
+import { PhotoSheet } from '../../components/PhotoPicker';
+import { Schedules } from './Schedules';
+import { PlayerCard } from '../../components/PlayerCard';
 import { Button, Chip, Field, Icon, IconButton, Sheet, Toggle, useToast } from '../../components/ui';
 import { navigate } from '../../hooks/useHashRoute';
 import { fmtDay, fmtRemaining, fmtTime, formatCode, fromLocalInput, toLocalInput } from '../../lib/format';
@@ -57,6 +60,8 @@ export function GroupTab({ group, run, reload }) {
         <p className="display-kicker">Ayarlar ve</p>
         <h1 className="display-xl">Grup</h1>
       </div>
+
+      <MyPlayer group={group} run={run} reload={reload} />
 
       {isAdmin && (
         <section className="space-y-3">
@@ -119,6 +124,8 @@ export function GroupTab({ group, run, reload }) {
         </section>
       )}
 
+      <Schedules group={group} run={run} />
+
       <section className="space-y-3">
         <h2 className="font-display text-3xl font-extrabold uppercase leading-none">Üyeler ({group.members.length})</h2>
         <ul className="divide-y divide-ink-700 overflow-hidden rounded-4xl bg-ink-900">
@@ -163,8 +170,6 @@ export function GroupTab({ group, run, reload }) {
           ))}
         </ul>
       </section>
-
-      <MyPlayer group={group} run={run} />
 
       {isAdmin && (
         <section className="space-y-3">
@@ -357,23 +362,60 @@ function InviteSheet({ open, onClose, onCreate }) {
   );
 }
 
-function MyPlayer({ group, run }) {
+function MyPlayer({ group, run, reload }) {
   const toast = useToast();
+  const { refresh } = useAuth();
   const claimed = group.players.find((p) => p.id === group.me.playerId);
   const free = group.players.filter((p) => !p.claimedBy);
   const [pick, setPick] = useState('');
+  const [photoOpen, setPhotoOpen] = useState(false);
+
+  async function afterPhoto(msg) {
+    await Promise.all([reload(), refresh()]);
+    toast(msg);
+  }
+
   return (
     <section className="space-y-3">
-      <h2 className="font-display text-3xl font-extrabold uppercase leading-none">Oyuncu kaydın</h2>
+      <h2 className="font-display text-3xl font-extrabold uppercase leading-none">Kartın</h2>
       <div className="rounded-4xl bg-ink-900 p-4">
         {claimed ? (
-          <div className="flex items-center justify-between gap-3">
-            <p>
-              Gruptaki kaydın: <b>{claimed.name}</b>. Katılım bildirir ve maç sonrası puan verirken bu kayıt kullanılır.
-            </p>
-            <Button size="sm" variant="ghost" onClick={() => run('PUT', '/me/player', { playerId: null })}>
-              Bağı kaldır
-            </Button>
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              className="shrink-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-400"
+              onClick={() => setPhotoOpen(true)}
+              aria-label="Kartının fotoğrafını değiştir"
+            >
+              <PlayerCard player={claimed} size="md" />
+            </button>
+            <div className="min-w-0 flex-1 space-y-3">
+              <p className="text-sm text-ink-300">
+                Gruptaki kaydın: <b className="text-ink-100">{claimed.name}</b>. Fotoğrafın üye olduğun her grupta aynı;
+                puanın her grupta ayrı.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" icon="camera" onClick={() => setPhotoOpen(true)}>
+                  {claimed.photoId ? 'Fotoğrafı değiştir' : 'Selfie ekle'}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => run('PUT', '/me/player', { playerId: null })}>
+                  Bağı kaldır
+                </Button>
+              </div>
+            </div>
+            <PhotoSheet
+              open={photoOpen}
+              onClose={() => setPhotoOpen(false)}
+              player={claimed}
+              onSave={async (image) => {
+                await api('/me/photo', { method: 'PUT', body: { image } });
+                await afterPhoto('Fotoğrafın kartına kondu');
+              }}
+              onRemove={async () => {
+                await api('/me/photo', { method: 'DELETE' });
+                await afterPhoto('Fotoğrafın kaldırıldı');
+              }}
+            />
           </div>
         ) : (
           <div className="space-y-3">

@@ -65,5 +65,27 @@ export function formatCode(code) {
   return code && code.length === 6 ? `${code.slice(0, 3)}-${code.slice(3)}` : code;
 }
 
+export const WEEKDAYS = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+
+export const capitalize = (s) => (s ? `${s.charAt(0).toLocaleUpperCase('tr-TR')}${s.slice(1)}` : s);
+
+/** Gün içindeki dakika → "22:00" */
+export function fmtMinute(minute) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(Math.floor(minute / 60))}:${pad(minute % 60)}`;
+}
+
+/** "22:00" → 1320 */
+export function parseMinute(value) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(value ?? ''));
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  return h < 24 && min < 60 ? h * 60 + min : null;
+}
+
+/** "Her perşembe 22:00" */
+export const fmtSchedule = (s) => `Her ${WEEKDAYS[s.weekday].toLocaleLowerCase('tr-TR')} ${fmtMinute(s.minute)}`;
+
 export const fmtNum = (n, digits = 1) =>
   n == null ? '–' : n.toLocaleString('tr-TR', { maximumFractionDigits: digits });

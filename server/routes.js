@@ -9,6 +9,8 @@ import {
   unauthorized,
 } from './http.js';
 import { inviteStatus, parseInviteRequest, STATUS_MESSAGES } from './invites.js';
+import { parsePhoto } from './photos.js';
+import { dropUntouchedFuture, materialize, teamBase, weeklyPartsOf } from './schedules.js';
 import {
   createRateLimiter,
   hashPassword,
@@ -36,12 +38,15 @@ import {
 } from './validate.js';
 
 const SESSION_MS = 90 * 24 * 60 * 60 * 1000;
+const MAX_OPEN_MATCHES = 8;
+const MAX_SCHEDULES = 7;
 const ms = (d) => (d ? new Date(d).getTime() : null);
-
-const DEFAULT_TEAMS = [
-  { name: 'Turuncular', color: 'turuncu' },
-  { name: 'Beyazlar', color: 'beyaz' },
-];
+const publicUser = (u) => ({
+  id: u.id,
+  username: u.username,
+  displayName: u.displayName,
+  photoId: u.photoId ?? null,
+});
 
 export function registerRoutes(router, { pool, hub, limits = {} }) {
   const authLimit = createRateLimiter(limits.auth ?? { limit: 20, windowMs: 10 * 60 * 1000 });
@@ -57,7 +62,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       return null;
     }
     const { rows } = await pool.query(
-      `SELECT u.id, u.username, u.display_name
+      `SELECT u.id, u.username, u.display_name, u.photo_id
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > now()`,
       [hashToken(token)],
@@ -66,7 +71,13 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       if (required) throw unauthorized();
       return null;
     }
-    return { id: rows[0].id, username: rows[0].username, displayName: rows[0].display_name, token };
+    return {
+      id: rows[0].id,
+      username: rows[0].username,
+      displayName: rows[0].display_name,
+      photoId: rows[0].photo_id,
+      token,
+    };
   }
 
   async function membership(db, groupId, userId) {
@@ -197,8 +208,13 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const canSeeScores = m.isAdmin;
     const [{ rows: g }, { rows: players }, { rows: members }] = await Promise.all([
       db.query(`SELECT * FROM groups WHERE id = $1`, [groupId]),
+      // Hesabın selfiesi her grupta görünür; hesabı olmayan oyuncuya yöneticinin yüklediği.
       db.query(
-        `SELECT id, name, score, role, archived_at FROM players WHERE group_id = $1 ORDER BY lower(name)`,
+        `SELECT p.id, p.name, p.score, p.role, p.archived_at, COALESCE(u.photo_id, p.photo_id) AS photo_id
+           FROM players p
+           LEFT JOIN memberships ms ON ms.player_id = p.id
+           LEFT JOIN users u ON u.id = ms.user_id
+          WHERE p.group_id = $1 ORDER BY lower(p.name)`,
         [groupId],
       ),
       db.query(
@@ -229,9 +245,12 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
           name: p.name,
           role: p.role,
           score: showScores ? p.score : null,
+          photoId: p.photo_id,
           claimedBy: claimedBy[p.id] ?? null,
         })),
-      archivedPlayers: players.filter((p) => p.archived_at).map((p) => ({ id: p.id, name: p.name })),
+      archivedPlayers: players
+        .filter((p) => p.archived_at)
+        .map((p) => ({ id: p.id, name: p.name, photoId: p.photo_id })),
       members: members.map((x) => ({
         userId: x.user_id,
         displayName: x.display_name,
@@ -241,45 +260,64 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         isOwner: x.user_id === group.owner_id,
         joinedAt: ms(x.joined_at),
       })),
-      match: null,
+      matches: [],
+      schedules: [],
       lastMatch: null,
       pendingRating: null,
     };
 
-    // Açık maç
-    const { rows: open } = await db.query(
-      `SELECT * FROM matches WHERE group_id = $1 AND status = 'open'`,
-      [groupId],
-    );
-    if (open[0]) {
-      const match = open[0];
-      const [{ rows: att }, lineupRows] = await Promise.all([
+    // Açık maçlar: grup bir oyuncu havuzu, farklı günlerde birden çok maç olabilir.
+    const [{ rows: open }, { rows: schedules }] = await Promise.all([
+      db.query(
+        `SELECT * FROM matches WHERE group_id = $1 AND status = 'open'
+          ORDER BY starts_at NULLS LAST, created_at`,
+        [groupId],
+      ),
+      db.query(`SELECT * FROM schedules WHERE group_id = $1 ORDER BY weekday, minute`, [groupId]),
+    ]);
+    view.schedules = schedules.map((s) => ({
+      id: s.id,
+      weekday: s.weekday,
+      minute: s.minute,
+      place: s.place,
+      capacity: s.capacity,
+      active: s.active,
+    }));
+    if (open.length) {
+      const ids = open.map((x) => x.id);
+      const [{ rows: att }, { rows: lineups }] = await Promise.all([
         db.query(
-          `SELECT player_id, going, responded_at FROM match_attendance
-            WHERE match_id = $1 ORDER BY responded_at`,
-          [match.id],
+          `SELECT match_id, player_id, going, responded_at FROM match_attendance
+            WHERE match_id = ANY($1::uuid[]) ORDER BY responded_at`,
+          [ids],
         ),
-        lineupOf(db, match.id),
+        db.query(
+          `SELECT match_id, player_id, team, row, idx, score_snapshot, goals FROM match_lineup
+            WHERE match_id = ANY($1::uuid[]) ORDER BY team, row, idx`,
+          [ids],
+        ),
       ]);
-      view.match = {
-        id: match.id,
-        startsAt: ms(match.starts_at),
-        place: match.place,
-        capacity: match.capacity,
-        status: match.status,
-        teams: [
-          { name: match.team_a_name, color: match.team_a_color },
-          { name: match.team_b_name, color: match.team_b_color },
-        ],
-        attendance: att.map((a) => ({
-          playerId: a.player_id,
-          going: a.going,
-          respondedAt: ms(a.responded_at),
-        })),
-        lineup: lineupRows.length
-          ? { teams: lineupToTeams(match, lineupRows), meta: match.lineup_meta ?? {} }
-          : null,
-      };
+      view.matches = open.map((match) => {
+        const lineupRows = lineups.filter((l) => l.match_id === match.id);
+        return {
+          id: match.id,
+          startsAt: ms(match.starts_at),
+          place: match.place,
+          capacity: match.capacity,
+          status: match.status,
+          scheduleId: match.schedule_id,
+          teams: [
+            { name: match.team_a_name, color: match.team_a_color },
+            { name: match.team_b_name, color: match.team_b_color },
+          ],
+          attendance: att
+            .filter((a) => a.match_id === match.id)
+            .map((a) => ({ playerId: a.player_id, going: a.going, respondedAt: ms(a.responded_at) })),
+          lineup: lineupRows.length
+            ? { teams: lineupToTeams(match, lineupRows), meta: match.lineup_meta ?? {} }
+            : null,
+        };
+      });
     }
 
     // Son oynanan maç + bekleyen puanlama
@@ -355,7 +393,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         [name, displayName, hashPassword(pass)],
       );
       const token = await startSession(c, rows[0].id);
-      return { token, user: { id: rows[0].id, username: name, displayName } };
+      return { token, user: publicUser({ id: rows[0].id, username: name, displayName }) };
     });
     return [201, result];
   });
@@ -365,7 +403,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const name = String(ctx.body.username ?? '').trim();
     const pass = String(ctx.body.password ?? '');
     const { rows } = await pool.query(
-      `SELECT id, username, display_name, pass_hash FROM users WHERE lower(username) = lower($1)`,
+      `SELECT id, username, display_name, pass_hash, photo_id FROM users WHERE lower(username) = lower($1)`,
       [name],
     );
     if (!rows[0] || !verifyPassword(pass, rows[0].pass_hash)) {
@@ -374,7 +412,12 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const token = await startSession(pool, rows[0].id);
     return {
       token,
-      user: { id: rows[0].id, username: rows[0].username, displayName: rows[0].display_name },
+      user: publicUser({
+        id: rows[0].id,
+        username: rows[0].username,
+        displayName: rows[0].display_name,
+        photoId: rows[0].photo_id,
+      }),
     };
   });
 
@@ -389,20 +432,25 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const { rows } = await pool.query(
       `SELECT g.id, g.name, m.role,
               (SELECT count(*) FROM memberships x WHERE x.group_id = g.id)::int AS member_count,
+              (SELECT count(*) FROM matches x WHERE x.group_id = g.id AND x.status = 'open')::int AS open_count,
               (SELECT row_to_json(t) FROM (
-                 SELECT starts_at, place FROM matches WHERE group_id = g.id AND status = 'open'
+                 SELECT starts_at, place FROM matches
+                  WHERE group_id = g.id AND status = 'open'
+                    AND (starts_at IS NULL OR starts_at > now() - interval '3 hours')
+                  ORDER BY starts_at NULLS LAST LIMIT 1
                ) t) AS next_match
          FROM memberships m JOIN groups g ON g.id = m.group_id
         WHERE m.user_id = $1 ORDER BY g.created_at`,
       [user.id],
     );
     return {
-      user: { id: user.id, username: user.username, displayName: user.displayName },
+      user: publicUser(user),
       groups: rows.map((r) => ({
         id: r.id,
         name: r.name,
         role: r.role,
         memberCount: r.member_count,
+        openMatches: r.open_count,
         nextMatch: r.next_match
           ? { startsAt: ms(r.next_match.starts_at), place: r.next_match.place }
           : null,
@@ -414,7 +462,72 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const user = await currentUser(ctx);
     const displayName = text(ctx.body.displayName, { field: 'Görünen ad', max: 30 });
     await pool.query(`UPDATE users SET display_name = $1 WHERE id = $2`, [displayName, user.id]);
-    return { user: { id: user.id, username: user.username, displayName } };
+    return { user: publicUser({ ...user, displayName }) };
+  });
+
+  // ---------- fotoğraflar ----------
+
+  /** Fotoğraf değişince kullanıcının tüm gruplarındaki kartlar tazelensin. */
+  async function bumpUserGroups(c, userId) {
+    const { rows } = await c.query(`SELECT group_id FROM memberships WHERE user_id = $1`, [userId]);
+    for (const r of rows) await hub.bump(c, r.group_id);
+  }
+
+  async function storePhoto(c, image, userId) {
+    const photo = parsePhoto(image);
+    const { rows } = await c.query(
+      `INSERT INTO photos (mime, data, created_by) VALUES ($1, $2, $3) RETURNING id`,
+      [photo.mime, photo.data, userId],
+    );
+    return rows[0].id;
+  }
+
+  // Eski fotoğrafı artık kimse kullanmıyorsa sil.
+  async function dropPhotoIfUnused(c, photoId) {
+    if (!photoId) return;
+    await c.query(
+      `DELETE FROM photos p WHERE p.id = $1
+         AND NOT EXISTS (SELECT 1 FROM users WHERE photo_id = p.id)
+         AND NOT EXISTS (SELECT 1 FROM players WHERE photo_id = p.id)`,
+      [photoId],
+    );
+  }
+
+  router.put('/api/me/photo', async (ctx) => {
+    const user = await currentUser(ctx);
+    const photoId = await tx(pool, async (c) => {
+      const id = await storePhoto(c, ctx.body.image, user.id);
+      await c.query(`UPDATE users SET photo_id = $1 WHERE id = $2`, [id, user.id]);
+      await dropPhotoIfUnused(c, user.photoId);
+      await bumpUserGroups(c, user.id);
+      return id;
+    });
+    return { user: publicUser({ ...user, photoId }) };
+  });
+
+  router.delete('/api/me/photo', async (ctx) => {
+    const user = await currentUser(ctx);
+    await tx(pool, async (c) => {
+      await c.query(`UPDATE users SET photo_id = NULL WHERE id = $1`, [user.id]);
+      await dropPhotoIfUnused(c, user.photoId);
+      await bumpUserGroups(c, user.id);
+    });
+    return { user: publicUser({ ...user, photoId: null }) };
+  });
+
+  // <img> isteği oturum başlığı taşıyamaz; kimlikler tahmin edilemez uuid ve her yüklemede değişir.
+  router.get('/api/photos/:pid', async (ctx) => {
+    if (!isUuid(ctx.params.pid)) throw notFound('Fotoğraf bulunamadı.');
+    const { rows } = await pool.query(`SELECT mime, data FROM photos WHERE id = $1`, [ctx.params.pid]);
+    if (!rows[0]) throw notFound('Fotoğraf bulunamadı.');
+    ctx.res.writeHead(200, {
+      'content-type': rows[0].mime,
+      'content-length': rows[0].data.length,
+      'cache-control': 'public, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+    });
+    ctx.res.end(rows[0].data);
+    return null;
   });
 
   // ---------- grup ----------
@@ -609,6 +722,28 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     });
   });
 
+  // Hesabı olmayan oyuncunun fotoğrafı (hesabı varsa kendi selfiesi öncelikli gösterilir).
+  router.put('/api/groups/:id/players/:pid/photo', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, async (c) => {
+      await playerInGroup(c, ctx.params.id, ctx.params.pid);
+      const { rows } = await c.query(`SELECT photo_id FROM players WHERE id = $1`, [ctx.params.pid]);
+      const id = await storePhoto(c, ctx.body.image, user.id);
+      await c.query(`UPDATE players SET photo_id = $1 WHERE id = $2`, [id, ctx.params.pid]);
+      await dropPhotoIfUnused(c, rows[0].photo_id);
+    });
+  });
+
+  router.delete('/api/groups/:id/players/:pid/photo', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, async (c) => {
+      await playerInGroup(c, ctx.params.id, ctx.params.pid);
+      const { rows } = await c.query(`SELECT photo_id FROM players WHERE id = $1`, [ctx.params.pid]);
+      await c.query(`UPDATE players SET photo_id = NULL WHERE id = $1`, [ctx.params.pid]);
+      await dropPhotoIfUnused(c, rows[0].photo_id);
+    });
+  });
+
   // ---------- kurallar ----------
 
   router.post('/api/groups/:id/rules', async (ctx) => {
@@ -776,23 +911,13 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       201,
       await mutate(ctx, user, async (c) => {
         const { rows } = await c.query(
-          `SELECT 1 FROM matches WHERE group_id = $1 AND status = 'open'`,
+          `SELECT count(*)::int AS n FROM matches WHERE group_id = $1 AND status = 'open'`,
           [ctx.params.id],
         );
-        if (rows[0]) throw conflict('Açık bir maç zaten var. Önce onun sonucunu gir ya da iptal et.');
-        // Takım adları/renkleri bir önceki maçtan devralınır.
-        const { rows: prev } = await c.query(
-          `SELECT team_a_name, team_a_color, team_b_name, team_b_color FROM matches
-            WHERE group_id = $1 ORDER BY created_at DESC LIMIT 1`,
-          [ctx.params.id],
-        );
-        const base = prev[0] ?? {
-          team_a_name: DEFAULT_TEAMS[0].name,
-          team_a_color: DEFAULT_TEAMS[0].color,
-          team_b_name: DEFAULT_TEAMS[1].name,
-          team_b_color: DEFAULT_TEAMS[1].color,
-        };
-        const v = { ...base, ...f };
+        if (rows[0].n >= MAX_OPEN_MATCHES) {
+          throw conflict(`Aynı anda en fazla ${MAX_OPEN_MATCHES} açık maç olabilir. Oynananların sonucunu gir ya da iptal et.`);
+        }
+        const v = { ...(await teamBase(c, ctx.params.id)), ...f };
         await c.query(
           `INSERT INTO matches (group_id, starts_at, place, capacity,
                                 team_a_name, team_a_color, team_b_name, team_b_color)
@@ -810,6 +935,88 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         );
       }),
     ];
+  });
+
+  // ---------- düzenli maçlar ----------
+
+  /** { startsAt } verilirse gün ve saat ondan çıkarılır; yoksa { weekday, minute }. */
+  function scheduleFields(body, { partial }) {
+    const out = {};
+    if (body.startsAt != null) {
+      const d = optionalDate(body.startsAt, 'Maç zamanı');
+      Object.assign(out, weeklyPartsOf(d.getTime()));
+    } else {
+      if (!partial || body.weekday !== undefined) out.weekday = int(body.weekday, { field: 'Gün', min: 0, max: 6 });
+      if (!partial || body.minute !== undefined) out.minute = int(body.minute, { field: 'Saat', min: 0, max: 1439 });
+    }
+    if (!partial || body.place !== undefined) out.place = optionalText(body.place, { field: 'Saha', max: 60 });
+    if (!partial || body.capacity !== undefined) {
+      out.capacity = int(body.capacity ?? 14, { field: 'Kontenjan', min: 4, max: 30 });
+    }
+    if (body.active !== undefined) out.active = Boolean(body.active);
+    return out;
+  }
+
+  async function scheduleInGroup(db, groupId, sid) {
+    if (!isUuid(sid)) throw notFound('Düzenli maç bulunamadı.');
+    const { rows } = await db.query(`SELECT * FROM schedules WHERE id = $1 AND group_id = $2`, [sid, groupId]);
+    if (!rows[0]) throw notFound('Düzenli maç bulunamadı.');
+    return rows[0];
+  }
+
+  router.post('/api/groups/:id/schedules', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const f = scheduleFields(ctx.body, { partial: false });
+    return [
+      201,
+      await mutate(ctx, user, async (c) => {
+        const { rows: n } = await c.query(`SELECT count(*)::int AS n FROM schedules WHERE group_id = $1`, [
+          ctx.params.id,
+        ]);
+        if (n[0].n >= MAX_SCHEDULES) throw conflict(`Bir grupta en fazla ${MAX_SCHEDULES} düzenli maç olabilir.`);
+        const { rows } = await c.query(
+          `INSERT INTO schedules (group_id, weekday, minute, place, capacity)
+           VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+          [ctx.params.id, f.weekday, f.minute, f.place, f.capacity],
+        );
+        await materialize(c, rows[0]); // bu haftanın maçı hemen açılsın
+      }),
+    ];
+  });
+
+  router.patch('/api/groups/:id/schedules/:sid', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const f = scheduleFields(ctx.body, { partial: true });
+    return mutate(ctx, user, async (c) => {
+      const s = await scheduleInGroup(c, ctx.params.id, ctx.params.sid);
+      const keys = Object.keys(f);
+      if (!keys.length) return;
+      const { rows } = await c.query(
+        `UPDATE schedules SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING *`,
+        [s.id, ...Object.values(f)],
+      );
+      const timeChanged = rows[0].weekday !== s.weekday || rows[0].minute !== s.minute;
+      // Eski saatteki, henüz kimsenin cevap vermediği oturum kalkar; yenisi açılır.
+      if (timeChanged || !rows[0].active) await dropUntouchedFuture(c, s.id);
+      if (!timeChanged) {
+        // Saha ve kontenjan değişikliği açık oturumlara da yansısın.
+        await c.query(
+          `UPDATE matches SET place = $2, capacity = $3
+            WHERE schedule_id = $1 AND status = 'open' AND starts_at > now()`,
+          [s.id, rows[0].place, rows[0].capacity],
+        );
+      }
+      await materialize(c, rows[0]);
+    });
+  });
+
+  router.delete('/api/groups/:id/schedules/:sid', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    return mutate(ctx, user, async (c) => {
+      const s = await scheduleInGroup(c, ctx.params.id, ctx.params.sid);
+      await dropUntouchedFuture(c, s.id);
+      await c.query(`DELETE FROM schedules WHERE id = $1`, [s.id]);
+    });
   });
 
   router.patch('/api/groups/:id/matches/:mid', async (ctx) => {
@@ -998,7 +1205,11 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const rows = await lineupOf(pool, match.id);
     const ratings = (await ratingAggregates(pool, [match.id])).get(match.id) ?? {};
     const { rows: names } = await pool.query(
-      `SELECT id, name, role FROM players WHERE id = ANY($1::uuid[])`,
+      `SELECT p.id, p.name, p.role, COALESCE(u.photo_id, p.photo_id) AS photo_id
+         FROM players p
+         LEFT JOIN memberships ms ON ms.player_id = p.id
+         LEFT JOIN users u ON u.id = ms.user_id
+        WHERE p.id = ANY($1::uuid[])`,
       [rows.map((r) => r.player_id)],
     );
     const { rows: group } = await pool.query(`SELECT show_scores FROM groups WHERE id = $1`, [
@@ -1023,6 +1234,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         id: p.id,
         name: p.name,
         role: p.role,
+        photoId: p.photo_id,
         score: showScores ? rows.find((r) => r.player_id === p.id)?.score_snapshot ?? null : null,
       })),
       goals: Object.fromEntries(rows.filter((r) => r.goals).map((r) => [r.player_id, r.goals])),

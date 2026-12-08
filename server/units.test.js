@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { inviteStatus, parseInviteRequest } from './invites.js';
 import { normalizeInviteCode, newInviteCode, hashPassword, verifyPassword, createRateLimiter } from './security.js';
 import { computeStats, pickMvp } from './stats.js';
+import { nextOccurrence, weeklyPartsOf } from './schedules.js';
+import { parsePhoto } from './photos.js';
+import { parseRange } from './http.js';
 
 describe('davet kodu', () => {
   it('karışabilecek karakter içermez', () => {
@@ -78,5 +81,62 @@ describe('istatistik', () => {
     expect(d.streak).toBe(2);
     expect(s.highlights.bestDuo).toMatchObject({ a: 'a', b: 'b', together: 3, wins: 2 });
     expect(s.highlights.topScorer.playerId).toBe('a');
+  });
+});
+
+describe('düzenli maç', () => {
+  // 2026-12-08 salı 12:00 İstanbul = 09:00 UTC
+  const tue = Date.UTC(2026, 11, 8, 9, 0);
+  const ist = (ms) => {
+    const d = new Date(ms + 3 * 3600000);
+    return [d.getUTCDate(), d.getUTCDay(), d.getUTCHours(), d.getUTCMinutes()];
+  };
+
+  it('aynı haftanın ilerideki gününü verir', () => {
+    expect(ist(nextOccurrence(4, 22 * 60, tue))).toEqual([10, 4, 22, 0]); // perşembe 10 Ara 22:00
+  });
+
+  it('bugünün saati geçmediyse bugün, 3 saatten fazla geçtiyse gelecek hafta', () => {
+    expect(ist(nextOccurrence(2, 21 * 60, tue))).toEqual([8, 2, 21, 0]);
+    expect(ist(nextOccurrence(2, 10 * 60, tue))).toEqual([8, 2, 10, 0]); // 2 saat önce: hâlâ bu hafta
+    expect(ist(nextOccurrence(2, 8 * 60, tue))).toEqual([15, 2, 8, 0]); // 4 saat önce: gelecek hafta
+  });
+
+  it('İstanbul gece yarısını doğru hesaplar (UTC hâlâ önceki gün)', () => {
+    const lateMon = Date.UTC(2026, 11, 7, 22, 30); // İstanbul salı 01:30
+    expect(ist(nextOccurrence(2, 23 * 60, lateMon))).toEqual([8, 2, 23, 0]);
+  });
+
+  it('zamandan gün ve dakika çıkarır', () => {
+    expect(weeklyPartsOf(Date.UTC(2026, 11, 10, 19, 0))).toEqual({ weekday: 4, minute: 22 * 60 });
+  });
+});
+
+describe('fotoğraf', () => {
+  const b64 = (buf) => buf.toString('base64');
+  it('türü dosyanın baytlarından anlar', () => {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(80)]);
+    expect(parsePhoto(`data:image/webp;base64,${b64(png)}`).mime).toBe('image/png');
+  });
+  it('resim olmayanı ve büyüğünü reddeder', () => {
+    expect(() => parsePhoto(`data:image/png;base64,${b64(Buffer.alloc(100, 65))}`)).toThrow(/WebP, PNG/);
+    const big = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(130 * 1024)]);
+    expect(() => parsePhoto(`data:image/jpeg;base64,${b64(big)}`)).toThrow(/büyük/);
+    expect(() => parsePhoto('javascript:alert(1)')).toThrow();
+  });
+});
+
+describe('parça isteği (video için)', () => {
+  it('başı, sonu ve açık uçlu aralığı çözer', () => {
+    expect(parseRange('bytes=0-1', 100)).toEqual({ start: 0, end: 1 });
+    expect(parseRange('bytes=90-', 100)).toEqual({ start: 90, end: 99 });
+    expect(parseRange('bytes=-10', 100)).toEqual({ start: 90, end: 99 });
+    expect(parseRange('bytes=50-500', 100)).toEqual({ start: 50, end: 99 });
+    expect(parseRange(undefined, 100)).toBeNull();
+  });
+  it('geçersiz aralığı reddeder', () => {
+    expect(parseRange('bytes=200-', 100)).toBe('invalid');
+    expect(parseRange('bytes=5-1', 100)).toBe('invalid');
+    expect(parseRange('items=0-1', 100)).toBe('invalid');
   });
 });

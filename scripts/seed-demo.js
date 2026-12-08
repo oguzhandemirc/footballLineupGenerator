@@ -88,7 +88,7 @@ for (let w = 0; w < 4; w += 1) {
     token: admin,
     body: { startsAt: Date.now() - (4 - w) * 7 * 86400000, place: 'Yıldız Halı Saha', capacity: 12 },
   });
-  const m = view.match;
+  const m = view.matches[0];
   const players = view.players.filter((p) => !(w === 1 && p.name === 'Volkan')).slice(0, 12);
   for (const p of players) {
     await call('PUT', `/groups/${gid}/matches/${m.id}/attendance/${p.id}`, { token: admin, body: { going: true } });
@@ -139,11 +139,16 @@ const open = await call('POST', `/groups/${gid}/matches`, {
 });
 const order = ['Deniz', 'Emre', 'Mert', 'Barış', 'Serkan', 'Kaan', 'Tolga', 'Can', 'Hakan', 'Burak', 'Uğur', 'Onur', 'Volkan'];
 for (const name of order) {
-  await call('PUT', `/groups/${gid}/matches/${open.match.id}/attendance/${pid(name)}`, { token: admin, body: { going: true } });
+  await call('PUT', `/groups/${gid}/matches/${open.matches[0].id}/attendance/${pid(name)}`, { token: admin, body: { going: true } });
 }
-await call('PUT', `/groups/${gid}/matches/${open.match.id}/attendance/${open.me.playerId}`, {
+await call('PUT', `/groups/${gid}/matches/${open.matches[0].id}/attendance/${open.me.playerId}`, {
   token: admin,
   body: { going: false },
+});
+// İkinci gün: her perşembe 22:00 düzenli maç (grup bir havuz, iki ayrı maç).
+await call('POST', `/groups/${gid}/schedules`, {
+  token: admin,
+  body: { weekday: 4, minute: 22 * 60, place: 'Merkez Saha', capacity: 10 },
 });
 await pool.end();
 console.log(`Hazır. Giriş: kaptan / ${PASSWORD}. Grup: ${gid}`);

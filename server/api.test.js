@@ -209,9 +209,12 @@ describe('grup, davet, maç, puanlama', () => {
       body: { startsAt: Date.now() + 86400000, place: 'Yıldız Halı Saha', capacity: 14 },
     });
     expect(created.status).toBe(201);
-    const matchId = created.data.match.id;
+    const matchId = created.data.matches[0].id;
+    // Grup bir havuz: aynı anda başka günde ikinci bir maç açılabilir.
     const second = await api('POST', `/api/groups/${groupId}/matches`, { token: admin, body: {} });
-    expect(second.status).toBe(409);
+    expect(second.status).toBe(201);
+    expect(second.data.matches).toHaveLength(2);
+    const secondId = second.data.matches.find((x) => x.id !== matchId).id;
 
     // Üye yalnız kendi katılımını değiştirebilir.
     const memberView = (await api('GET', `/api/groups/${groupId}`, { token: memberToken })).data;
@@ -252,8 +255,14 @@ describe('grup, davet, maç, puanlama', () => {
     view = (
       await api('PUT', `/api/groups/${groupId}/matches/${matchId}/lineup`, { token: admin, body: { lineup } })
     ).data;
-    expect(view.match.teams[0].name).toBe('Kartallar');
-    expect(view.match.lineup.teams[1].slots.gk).toEqual([ids[3]]);
+    const m1 = view.matches.find((x) => x.id === matchId);
+    expect(m1.teams[0].name).toBe('Kartallar');
+    expect(m1.lineup.teams[1].slots.gk).toEqual([ids[3]]);
+    // Katılım maça özgü: ilk maça "geliyorum" demek ikinciye katılmak değil.
+    const m2 = view.matches.find((x) => x.id === secondId);
+    expect(m1.attendance.some((a) => a.playerId === myPid && a.going)).toBe(true);
+    expect(m2.attendance).toHaveLength(0);
+    expect(m2.lineup).toBeNull();
 
     // Puanlama maçtan önce kapalı
     expect(
@@ -279,7 +288,7 @@ describe('grup, davet, maç, puanlama', () => {
       body: { scoreA: 3, scoreB: 2, goals: { [ids[2]]: 2 } },
     });
     expect(result.status).toBe(200);
-    expect(result.data.match).toBeNull();
+    expect(result.data.matches.map((x) => x.id)).toEqual([secondId]);
     expect(result.data.lastMatch.scoreA).toBe(3);
 
     // Kendine puan veremez
@@ -338,9 +347,93 @@ describe('grup, davet, maç, puanlama', () => {
     expect(history.matches).toHaveLength(1);
     expect(history.matches[0].teams[0].name).toBe('Kartallar');
 
-    // Yeni hafta: takım adları önceki maçtan devralınır
-    const next = await api('POST', `/api/groups/${groupId}/matches`, { token: admin, body: {} });
-    expect(next.data.match.teams[0].name).toBe('Kartallar');
+    // Yeni hafta: takım adları son oynanan maçtan devralınır
+    const next = await api('POST', `/api/groups/${groupId}/matches`, {
+      token: admin,
+      body: { startsAt: Date.now() + 3 * 86400000 },
+    });
+    const fresh = next.data.matches.find((x) => x.startsAt && x.id !== secondId && x.id !== matchId);
+    expect(fresh.teams[0].name).toBe('Kartallar');
+  });
+
+  it('düzenli maç her hafta bir kez açılır, saati değişince boş oturum taşınır', async () => {
+    const r = await api('POST', `/api/groups/${groupId}/schedules`, {
+      token: admin,
+      body: { weekday: 4, minute: 22 * 60, place: 'Merkez Saha', capacity: 12 },
+    });
+    expect(r.status).toBe(201);
+    const sched = r.data.schedules[0];
+    expect(sched).toMatchObject({ weekday: 4, minute: 1320, capacity: 12 });
+    const gen = r.data.matches.filter((x) => x.scheduleId === sched.id);
+    expect(gen).toHaveLength(1);
+    expect(gen[0].place).toBe('Merkez Saha');
+    // İstanbul saatiyle perşembe 22:00
+    const local = new Date(gen[0].startsAt + 3 * 3600000);
+    expect([local.getUTCDay(), local.getUTCHours(), local.getUTCMinutes()]).toEqual([4, 22, 0]);
+
+    // Zamanlayıcı tekrar çalışınca aynı hafta ikinci kez açılmaz.
+    const { ensureScheduled } = await import('./schedules.js');
+    expect(await ensureScheduled(pool, app.hub, { groupId })).toBe(0);
+
+    // Saat değişince kimsenin cevap vermediği oturum yeni saate taşınır.
+    const moved = await api('PATCH', `/api/groups/${groupId}/schedules/${sched.id}`, {
+      token: admin,
+      body: { weekday: 5, minute: 21 * 60 },
+    });
+    const gen2 = moved.data.matches.filter((x) => x.scheduleId === sched.id);
+    expect(gen2).toHaveLength(1);
+    expect(new Date(gen2[0].startsAt + 3 * 3600000).getUTCDay()).toBe(5);
+
+    // Üye düzenli maç oluşturamaz.
+    expect(
+      (await api('POST', `/api/groups/${groupId}/schedules`, { token: memberToken, body: { weekday: 1, minute: 600 } }))
+        .status,
+    ).toBe(403);
+
+    const removed = await api('DELETE', `/api/groups/${groupId}/schedules/${sched.id}`, { token: admin });
+    expect(removed.data.schedules).toHaveLength(0);
+    expect(removed.data.matches.some((x) => x.scheduleId === sched.id)).toBe(false);
+  });
+
+  it('selfie: yüklenir, kartta görünür, başka grupta da aynı fotoğraf ama ayrı puan', async () => {
+    // 1×1 webp
+    const webp =
+      'data:image/webp;base64,UklGRkAAAABXRUJQVlA4IDQAAADwAQCdASoBAAEAAQAcJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAAAAAAAAA==';
+    expect((await api('PUT', '/api/me/photo', { token: memberToken, body: { image: 'data:text/html;base64,PHA+' } })).status).toBe(400);
+    expect(
+      (await api('PUT', '/api/me/photo', { token: memberToken, body: { image: `data:image/png;base64,${Buffer.from('x'.repeat(100)).toString('base64')}` } }))
+        .status,
+    ).toBe(400);
+    const up = await api('PUT', '/api/me/photo', { token: memberToken, body: { image: webp } });
+    expect(up.status).toBe(200);
+    const photoId = up.data.user.photoId;
+    expect(photoId).toBeTruthy();
+
+    const img = await fetch(`${base}/api/photos/${photoId}`);
+    expect(img.status).toBe(200);
+    expect(img.headers.get('content-type')).toBe('image/webp');
+
+    const view = (await api('GET', `/api/groups/${groupId}`, { token: admin })).data;
+    const mine = view.players.find((p) => p.id === view.members.find((x) => x.displayName === 'veli')?.playerId);
+    expect(mine.photoId).toBe(photoId);
+
+    // Aynı kişi ikinci bir gruba katılır: fotoğraf aynı, puan o gruba özel.
+    const g2 = (await api('POST', '/api/groups', { token: admin, body: { name: 'Cuma Akşamı' } })).data;
+    const inv = (await api('POST', `/api/groups/${g2.id}/invites`, { token: admin, body: { ttlMinutes: 60 } })).data;
+    await api('POST', `/api/invites/${inv.code}/join`, { token: memberToken, body: { role: 'hucum' } });
+    const g2view = (await api('GET', `/api/groups/${g2.id}`, { token: admin })).data;
+    const meThere = g2view.players.find((p) => p.claimedBy === 'veli');
+    expect(meThere.photoId).toBe(photoId);
+    await api('PATCH', `/api/groups/${g2.id}/players/${meThere.id}`, { token: admin, body: { score: 91 } });
+    const a = (await api('GET', `/api/groups/${groupId}`, { token: admin })).data.players.find((p) => p.photoId === photoId);
+    const b = (await api('GET', `/api/groups/${g2.id}`, { token: admin })).data.players.find((p) => p.photoId === photoId);
+    expect(a.score).not.toBe(91);
+    expect(b.score).toBe(91);
+
+    // Kaldırınca kartlardan da kalkar.
+    const del = await api('DELETE', '/api/me/photo', { token: memberToken });
+    expect(del.data.user.photoId).toBeNull();
+    expect((await fetch(`${base}/api/photos/${photoId}`)).status).toBe(404);
   });
 
   it('oyuncu silinince geçmişte adı kalır', async () => {

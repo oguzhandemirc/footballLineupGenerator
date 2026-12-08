@@ -1,9 +1,13 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { api } from '../../api/client';
 import { EmptyGoal } from '../../components/art';
+import { PhotoSheet } from '../../components/PhotoPicker';
 import { PlayerCard } from '../../components/PlayerCard';
 import { Button, Chip, Empty, Field, Icon, IconButton, Sheet, useToast } from '../../components/ui';
 import { ROLES, ROLE_BY_ID } from '../../lib/constants';
+
+const NO_STATS = { played: 0, goals: 0, mvps: 0, winRate: 0, avgRating: null, streak: 0 };
 
 export function PlayersTab({ group, run }) {
   const toast = useToast();
@@ -12,6 +16,19 @@ export function PlayersTab({ group, run }) {
   const [role, setRole] = useState('all');
   const [editing, setEditing] = useState(null); // null | 'new' | player
   const [ruleOpen, setRuleOpen] = useState(false);
+  const [photoFor, setPhotoFor] = useState(null);
+  const [statsById, setStatsById] = useState({});
+
+  // Kartların alt sütunları lig tablosundan: maç, gol, MVP, galibiyet %, arkadaş puanı, seri.
+  useEffect(() => {
+    let alive = true;
+    api(`/groups/${group.id}/stats`)
+      .then((s) => alive && setStatsById(Object.fromEntries(s.table.map((r) => [r.playerId, r]))))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [group.id, group.version]);
 
   const list = useMemo(() => {
     const q = query.trim().toLocaleLowerCase('tr-TR');
@@ -89,7 +106,7 @@ export function PlayersTab({ group, run }) {
                   className="rounded-xl disabled:cursor-default"
                   aria-label={isAdmin ? `${p.name} düzenle` : p.name}
                 >
-                  <PlayerCard player={p} size="md" />
+                  <PlayerCard player={p} size="md" stats={statsById[p.id] ?? NO_STATS} />
                 </motion.button>
                 <span className="mt-1 max-w-full truncate px-1 text-center text-xs text-ink-400">
                   {p.claimedBy ? `Hesap: ${p.claimedBy}` : 'hesap bağlı değil'}
@@ -161,6 +178,29 @@ export function PlayersTab({ group, run }) {
               }
             : undefined
         }
+        onPhoto={
+          editing && editing !== 'new' && !editing.claimedBy
+            ? () => {
+                setPhotoFor(editing);
+                setEditing(null);
+              }
+            : undefined
+        }
+      />
+      {/* Hesabı olmayan oyuncunun fotoğrafını yönetici ekler; hesabı olan kendi selfiesini Grup sekmesinden koyar. */}
+      <PhotoSheet
+        open={Boolean(photoFor)}
+        onClose={() => setPhotoFor(null)}
+        title={photoFor?.name ?? 'Oyuncu'}
+        player={photoFor && (group.players.find((p) => p.id === photoFor.id) ?? photoFor)}
+        onSave={async (image) => {
+          await run('PUT', `/players/${photoFor.id}/photo`, { image });
+          toast(`${photoFor.name} kartına fotoğraf kondu`);
+        }}
+        onRemove={async () => {
+          await run('DELETE', `/players/${photoFor.id}/photo`);
+          toast('Fotoğraf kaldırıldı');
+        }}
       />
       <RuleSheet
         open={ruleOpen}
@@ -175,7 +215,7 @@ export function PlayersTab({ group, run }) {
   );
 }
 
-function PlayerSheet({ open, player, onClose, onSave, onDelete }) {
+function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto }) {
   const [form, setForm] = useState({
     name: player?.name ?? '',
     role: player?.role ?? 'her',
@@ -204,9 +244,22 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete }) {
         {/* Kart önizlemesi: puan değiştikçe kartın bandı değişir */}
         <div className="flex justify-center py-2">
           <motion.div key={`${form.score >= 90}${form.score >= 85}${form.score >= 80}${form.score >= 75}${form.score >= 70}`} initial={{ rotateY: 90 }} animate={{ rotateY: 0 }} transition={{ type: 'spring', stiffness: 200, damping: 18 }}>
-            <PlayerCard player={{ ...form, name: form.name || 'Oyuncu' }} size="lg" />
+            <PlayerCard player={{ ...form, photoId: player?.photoId, name: form.name || 'Oyuncu' }} size="lg" />
           </motion.div>
         </div>
+        {player && (
+          <div className="flex justify-center">
+            {onPhoto ? (
+              <Button size="sm" variant="ghost" icon="camera" onClick={onPhoto}>
+                {player.photoId ? 'Fotoğrafı değiştir' : 'Fotoğraf ekle'}
+              </Button>
+            ) : (
+              <p className="text-center text-xs text-ink-400">
+                Fotoğrafını {player.claimedBy} kendi hesabından ekler (Grup sekmesi, Kartın).
+              </p>
+            )}
+          </div>
+        )}
         <Field label="Ad">
           <input
             className="field"
