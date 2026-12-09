@@ -183,7 +183,13 @@ export function TeamBadge({ color, name, size = 56, className }) {
 
 // ---------- alt sayfa (mobilde aşağıdan, masaüstünde ortada) ----------
 
-export function Sheet({ open, onClose, title, kicker, children, footer, wide }) {
+/**
+ * Alttan açılan pencere (telefonda) / ortalanmış pencere (masaüstünde).
+ * tall: içerik süzüldükçe pencere boy değiştirip zıplamasın diye yükseklik sabit.
+ */
+export function Sheet({ open, onClose, title, kicker, children, footer, wide, tall }) {
+  // Aşağı çekip kapatma yalnız telefonda; masaüstünde fareyle tutunca pencere yerinden oynamasın.
+  const [phone] = useState(() => !window.matchMedia('(min-width: 640px)').matches);
   const panelRef = useRef(null);
   // onClose her çizimde yeni fonksiyon olabilir; efekt ona bağlı olursa her tuş vuruşunda yeniden
   // çalışır ve odağı ilk alana geri atar. Bu yüzden ref üzerinden okunur, efekt yalnız `open`a bağlı.
@@ -221,12 +227,14 @@ export function Sheet({ open, onClose, title, kicker, children, footer, wide }) 
             className={cx(
               'relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-4xl border border-ink-700 bg-ink-900 sm:rounded-4xl',
               wide ? 'sm:max-w-2xl' : 'sm:max-w-md',
+              tall && 'h-[92dvh] sm:h-[min(760px,92dvh)]',
             )}
             initial={{ y: 60, opacity: 0.6 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 80, opacity: 0 }}
             transition={{ type: 'spring', stiffness: 420, damping: 38 }}
-            drag="y"
+            drag={phone ? 'y' : false}
+            dragSnapToOrigin
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0, bottom: 0.4 }}
             onDragEnd={(_, info) => info.offset.y > 120 && onClose?.()}

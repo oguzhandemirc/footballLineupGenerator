@@ -688,10 +688,12 @@ function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd }) {
   }
 
   return (
-    <Sheet open={open} onClose={onClose} kicker="Yönetici" title="Katılım">
+    <Sheet open={open} onClose={onClose} kicker="Yönetici" title="Katılım" tall>
       <p className="mb-3 text-sm text-ink-300">
         Telefonla haber veren ya da uygulamaya girmeyen arkadaşları sen işaretle. Listede yoksa adını yaz, havuza ekle.
       </p>
+      {/* arama ve ekleme formu liste kayarken üstte kalır */}
+      <div className="sticky -top-2 z-10 -mx-6 bg-ink-900 px-6 pb-2 pt-2">
       <label className="relative block">
         <Icon name="search" size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-ink-400" />
         <input
@@ -768,33 +770,45 @@ function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd }) {
         )}
       </AnimatePresence>
 
-      <ul className="mt-2 divide-y divide-ink-700">
+      </div>
+      <ul className="divide-y divide-ink-700">
         {shown.map((p) => {
-          const state = att.squad.includes(p.id) || att.bench.includes(p.id) ? true : att.notGoing.includes(p.id) ? false : null;
+          const going = att.squad.includes(p.id) || att.bench.includes(p.id);
+          const saidNo = att.notGoing.includes(p.id);
           return (
-            <li key={p.id} className="flex items-center justify-between gap-2 py-2.5">
-              <span className="min-w-0">
-                <span className="block truncate font-medium">{p.name}</span>
-                {!p.claimedBy && <span className="block text-xs text-ink-400">Uygulamada değil</span>}
-              </span>
-              <span className="flex shrink-0 gap-1">
-                {[
-                  [true, 'Geliyor'],
-                  [false, 'Gelmiyor'],
-                  [null, 'Boş'],
-                ].map(([v, l]) => (
-                  <button
-                    key={l}
-                    type="button"
-                    onClick={() => onSet(p.id, v)}
-                    className={`h-10 rounded-full px-3 text-xs font-semibold ${
-                      state === v ? (v === true ? 'bg-lime-400 text-ink-950' : 'bg-paper text-ink-950') : 'bg-ink-800 text-ink-300'
-                    }`}
+            <li key={p.id}>
+              {/* Bir kişi ya geliyor ya gelmiyor: tek anahtar. Kapatınca cevabı silinir. */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={going}
+                onClick={() => onSet(p.id, going ? null : true)}
+                className="flex w-full items-center justify-between gap-3 py-3 text-left"
+              >
+                <span className="min-w-0">
+                  <span className={`block truncate font-medium ${going ? '' : 'text-ink-300'}`}>{p.name}</span>
+                  {(saidNo || !p.claimedBy) && (
+                    <span className="block text-xs text-ink-400">
+                      {saidNo ? 'Gelemeyeceğini söyledi' : 'Uygulamada değil'}
+                    </span>
+                  )}
+                </span>
+                <span className="flex shrink-0 items-center gap-2.5">
+                  <span className={`text-xs font-semibold ${going ? 'text-lime-400' : 'text-ink-500'}`}>
+                    {going ? 'Geliyor' : 'Gelmiyor'}
+                  </span>
+                  <span
+                    aria-hidden
+                    className={`relative h-7 w-12 rounded-full transition-colors ${going ? 'bg-lime-400' : 'bg-ink-700'}`}
                   >
-                    {l}
-                  </button>
-                ))}
-              </span>
+                    <motion.span
+                      className={`absolute top-1 h-5 w-5 rounded-full ${going ? 'bg-ink-950' : 'bg-ink-300'}`}
+                      animate={{ left: going ? 24 : 4 }}
+                      transition={{ type: 'spring', stiffness: 600, damping: 36 }}
+                    />
+                  </span>
+                </span>
+              </button>
             </li>
           );
         })}
