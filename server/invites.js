@@ -20,7 +20,11 @@ export const STATUS_MESSAGES = {
   revoked: 'Bu davet kodu iptal edilmiş. Grup yöneticisinden yeni kod iste.',
   used_up: 'Bu davet kodunun kullanım hakkı dolmuş. Grup yöneticisinden yeni kod iste.',
   not_found: 'Bu davet kodu bulunamadı. Kodu kontrol edip tekrar dene.',
+  claimed: 'Bu oyuncu kaydı zaten bir hesaba bağlı. Grup yöneticisinden yeni bağlantı iste.',
 };
+
+/** Oyuncuya özel davetin geçerlilik süresi. */
+export const PLAYER_INVITE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * Yönetici girdisini doğrular. Süre ya `ttlMinutes` ya da kesin `expiresAt` (ms) olarak gelir.

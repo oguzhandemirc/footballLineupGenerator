@@ -8,7 +8,7 @@ import {
   tooMany,
   unauthorized,
 } from './http.js';
-import { inviteStatus, parseInviteRequest, STATUS_MESSAGES } from './invites.js';
+import { PLAYER_INVITE_TTL_MS, inviteStatus, parseInviteRequest, STATUS_MESSAGES } from './invites.js';
 import { parsePhoto } from './photos.js';
 import { dropUntouchedFuture, materialize, teamBase, weeklyPartsOf } from './schedules.js';
 import {
@@ -351,11 +351,21 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       const [{ rows: invites }, { rows: rules }] = await Promise.all([
         db.query(
           `SELECT i.*, u.display_name AS creator FROM invites i JOIN users u ON u.id = i.created_by
-            WHERE i.group_id = $1 ORDER BY i.created_at DESC LIMIT 50`,
+            WHERE i.group_id = $1 AND i.player_id IS NULL ORDER BY i.created_at DESC LIMIT 50`,
           [groupId],
         ),
         db.query(`SELECT id, a, b, kind FROM rules WHERE group_id = $1`, [groupId]),
       ]);
+      const { rows: personal } = await db.query(
+        `SELECT DISTINCT ON (player_id) player_id, code, expires_at FROM invites
+          WHERE group_id = $1 AND player_id IS NOT NULL AND revoked_at IS NULL
+            AND expires_at > now() AND (max_uses IS NULL OR uses < max_uses)
+          ORDER BY player_id, expires_at DESC`,
+        [groupId],
+      );
+      view.playerInvites = Object.fromEntries(
+        personal.map((i) => [i.player_id, { code: i.code, expiresAt: ms(i.expires_at) }]),
+      );
       view.invites = invites.map((i) => ({
         code: i.code,
         createdAt: ms(i.created_at),
@@ -676,14 +686,58 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
   router.post('/api/groups/:id/players', async (ctx) => {
     const { user } = await requireAdmin(ctx);
     const p = playerFields(ctx.body);
-    return mutate(ctx, user, (c) =>
-      c.query(`INSERT INTO players (group_id, name, score, role) VALUES ($1, $2, $3, $4)`, [
-        ctx.params.id,
-        p.name,
-        p.score,
-        p.role,
-      ]),
-    );
+    return mutate(ctx, user, async (c) => {
+      const { rows } = await c.query(
+        `INSERT INTO players (group_id, name, score, role) VALUES ($1, $2, $3, $4) RETURNING id`,
+        [ctx.params.id, p.name, p.score, p.role],
+      );
+      if (ctx.body.attendMatchId) {
+        const match = await matchInGroup(c, ctx.params.id, ctx.body.attendMatchId);
+        if (match.status !== 'open') throw conflict('Bu maçın katılımı kapandı.');
+        await c.query(`INSERT INTO match_attendance (match_id, player_id, going) VALUES ($1, $2, true)`, [
+          match.id,
+          rows[0].id,
+        ]);
+      }
+    });
+  });
+
+  // Hesabı olmayan oyuncuya özel davet bağlantısı. Açan kişi bu kayıtla eşleşir, sıfırdan başlamaz.
+  // Hâlâ geçerli bir bağlantı varsa yenisi açılmaz, aynısı döner.
+  router.post('/api/groups/:id/players/:pid/invite', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    let out;
+    const view = await mutate(ctx, user, async (c) => {
+      await playerInGroup(c, ctx.params.id, ctx.params.pid);
+      const { rows: owner } = await c.query(`SELECT 1 FROM memberships WHERE player_id = $1`, [ctx.params.pid]);
+      if (owner[0]) throw conflict('Bu oyuncu zaten bir hesaba bağlı; davet gerekmez.');
+      const { rows: live } = await c.query(
+        `SELECT code, expires_at FROM invites
+          WHERE player_id = $1 AND revoked_at IS NULL AND expires_at > now() + interval '1 day'
+            AND (max_uses IS NULL OR uses < max_uses)
+          ORDER BY expires_at DESC LIMIT 1`,
+        [ctx.params.pid],
+      );
+      if (live[0]) {
+        out = { code: live[0].code, expiresAt: ms(live[0].expires_at) };
+        return;
+      }
+      const expiresAt = new Date(Date.now() + PLAYER_INVITE_TTL_MS);
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const code = newInviteCode();
+        const { rowCount } = await c.query(
+          `INSERT INTO invites (code, group_id, created_by, expires_at, max_uses, player_id)
+           VALUES ($1, $2, $3, $4, 1, $5) ON CONFLICT (code) DO NOTHING`,
+          [code, ctx.params.id, user.id, expiresAt, ctx.params.pid],
+        );
+        if (rowCount) {
+          out = { code, expiresAt: expiresAt.getTime() };
+          return;
+        }
+      }
+      throw new HttpError(500, 'Davet bağlantısı üretilemedi, tekrar dene.');
+    });
+    return [201, { ...out, group: view }];
   });
 
   router.patch('/api/groups/:id/players/:pid', async (ctx) => {
@@ -806,13 +860,19 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const code = normalizeInviteCode(ctx.params.code);
     const { rows } = await pool.query(
       `SELECT i.*, g.name AS group_name,
-              (SELECT count(*) FROM memberships m WHERE m.group_id = g.id)::int AS member_count
-         FROM invites i JOIN groups g ON g.id = i.group_id WHERE i.code = $1`,
+              (SELECT count(*) FROM memberships m WHERE m.group_id = g.id)::int AS member_count,
+              p.name AS player_name, p.role AS player_role, p.photo_id AS player_photo_id,
+              (p.archived_at IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM memberships m WHERE m.player_id = p.id)) AS player_taken
+         FROM invites i JOIN groups g ON g.id = i.group_id
+         LEFT JOIN players p ON p.id = i.player_id
+        WHERE i.code = $1`,
       [code],
     );
     if (!rows[0]) throw notFound(STATUS_MESSAGES.not_found);
     const inv = rows[0];
-    const status = inviteStatus({ ...inv, expires_at: ms(inv.expires_at) });
+    const status =
+      inv.player_id && inv.player_taken ? 'claimed' : inviteStatus({ ...inv, expires_at: ms(inv.expires_at) });
     const out = {
       code,
       status,
@@ -821,6 +881,9 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       group: { name: inv.group_name, memberCount: inv.member_count },
       alreadyMember: false,
       unclaimedPlayers: [],
+      player: inv.player_id
+        ? { id: inv.player_id, name: inv.player_name, role: inv.player_role, photoId: inv.player_photo_id }
+        : null,
     };
     const user = await currentUser(ctx, { required: false });
     if (user && status === 'active') {
@@ -829,7 +892,8 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         [inv.group_id, user.id],
       );
       out.alreadyMember = Boolean(mem[0]);
-      if (out.alreadyMember) out.groupId = inv.group_id;
+      // Oyuncuya özel bağlantıda üye olsa da kayıt bağlanabilir: grup ekranına atlamasın.
+      if (out.alreadyMember && !inv.player_id) out.groupId = inv.group_id;
       const { rows: free } = await pool.query(
         `SELECT p.id, p.name, p.role FROM players p
           WHERE p.group_id = $1 AND p.archived_at IS NULL
@@ -851,9 +915,10 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       if (!rows[0]) throw notFound(STATUS_MESSAGES.not_found);
       const inv = rows[0];
       const { rows: mem } = await c.query(
-        `SELECT 1 FROM memberships WHERE group_id = $1 AND user_id = $2`,
+        `SELECT player_id FROM memberships WHERE group_id = $1 AND user_id = $2`,
         [inv.group_id, user.id],
       );
+      if (inv.player_id) return claimPersonal(c, inv, user, mem[0]);
       if (mem[0]) return inv.group_id; // zaten üye: kod hakkı harcanmaz
       const status = inviteStatus({ ...inv, expires_at: ms(inv.expires_at) });
       if (status !== 'active') throw new HttpError(410, STATUS_MESSAGES[status], status);
@@ -884,6 +949,36 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     });
     return { groupId };
   });
+
+  /** Oyuncuya özel bağlantıyla katılım: hesabı bağlantının oyuncu kaydıyla eşleştirir. */
+  async function claimPersonal(c, inv, user, membershipRow) {
+    if (membershipRow?.player_id === inv.player_id) return inv.group_id;
+    if (membershipRow?.player_id) {
+      throw conflict('Bu grupta zaten başka bir oyuncu kaydın var. Yöneticiden kayıtları birleştirmesini iste.');
+    }
+    await playerInGroup(c, inv.group_id, inv.player_id).catch(() => {
+      throw new HttpError(410, STATUS_MESSAGES.claimed, 'claimed');
+    });
+    const { rows: taken } = await c.query(`SELECT 1 FROM memberships WHERE player_id = $1`, [inv.player_id]);
+    if (taken[0]) throw new HttpError(410, STATUS_MESSAGES.claimed, 'claimed');
+    const status = inviteStatus({ ...inv, expires_at: ms(inv.expires_at) });
+    if (status !== 'active') throw new HttpError(410, STATUS_MESSAGES[status], status);
+    if (membershipRow) {
+      await c.query(`UPDATE memberships SET player_id = $1 WHERE group_id = $2 AND user_id = $3`, [
+        inv.player_id,
+        inv.group_id,
+        user.id,
+      ]);
+    } else {
+      await c.query(
+        `INSERT INTO memberships (group_id, user_id, role, player_id) VALUES ($1, $2, 'member', $3)`,
+        [inv.group_id, user.id, inv.player_id],
+      );
+    }
+    await c.query(`UPDATE invites SET uses = uses + 1 WHERE code = $1`, [inv.code]);
+    await hub.bump(c, inv.group_id);
+    return inv.group_id;
+  }
 
   // ---------- maçlar ----------
 

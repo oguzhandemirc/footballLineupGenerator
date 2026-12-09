@@ -436,6 +436,57 @@ describe('grup, davet, maç, puanlama', () => {
     expect((await fetch(`${base}/api/photos/${photoId}`)).status).toBe(404);
   });
 
+  it('telefonla haber veren arkadaş: havuza eklenip maça yazılır, özel bağlantıyla hesabına kavuşur', async () => {
+    const match = (
+      await api('POST', `/api/groups/${groupId}/matches`, {
+        token: admin,
+        body: { startsAt: Date.now() + 9 * 24 * 3600 * 1000 },
+      })
+    ).data.matches.at(-1);
+    const added = await api('POST', `/api/groups/${groupId}/players`, {
+      token: admin,
+      body: { name: 'Telefoncu Tarık', role: 'hucum', score: 77, attendMatchId: match.id },
+    });
+    expect(added.status).toBe(200);
+    const tarik = added.data.players.find((p) => p.name === 'Telefoncu Tarık');
+    const att = added.data.matches.find((x) => x.id === match.id).attendance;
+    expect(att.some((a) => a.playerId === tarik.id && a.going)).toBe(true);
+
+    // Üye bağlantı üretemez; yönetici üretir, ikinci istekte aynı bağlantı döner.
+    expect(
+      (await api('POST', `/api/groups/${groupId}/players/${tarik.id}/invite`, { token: outsider })).status,
+    ).toBe(404);
+    const inv = await api('POST', `/api/groups/${groupId}/players/${tarik.id}/invite`, { token: admin });
+    expect(inv.status).toBe(201);
+    expect(inv.data.group.playerInvites[tarik.id].code).toBe(inv.data.code);
+    expect(inv.data.group.invites.some((i) => i.code === inv.data.code)).toBe(false);
+    const again = await api('POST', `/api/groups/${groupId}/players/${tarik.id}/invite`, { token: admin });
+    expect(again.data.code).toBe(inv.data.code);
+
+    const tarikToken = await register('tarik');
+    const preview = await api('GET', `/api/invites/${inv.data.code}`, { token: tarikToken });
+    expect(preview.data.status).toBe('active');
+    expect(preview.data.player.name).toBe('Telefoncu Tarık');
+
+    // Gövdede başka kayıt istese de bağlantının kaydına bağlanır.
+    const join = await api('POST', `/api/invites/${inv.data.code}/join`, {
+      token: tarikToken,
+      body: { role: 'kaleci' },
+    });
+    expect(join.status).toBe(200);
+    const mine = (await api('GET', `/api/groups/${groupId}`, { token: tarikToken })).data;
+    expect(mine.me.playerId).toBe(tarik.id);
+    expect(mine.matches.find((x) => x.id === match.id).attendance.some((a) => a.playerId === tarik.id)).toBe(true);
+
+    // Bağlantı tek kişilik: başkası kullanamaz, kayıt artık bağlı.
+    const late = await api('GET', `/api/invites/${inv.data.code}`, { token: outsider });
+    expect(late.data.status).toBe('claimed');
+    expect((await api('POST', `/api/invites/${inv.data.code}/join`, { token: outsider, body: {} })).status).toBe(410);
+    expect(
+      (await api('POST', `/api/groups/${groupId}/players/${tarik.id}/invite`, { token: admin })).status,
+    ).toBe(409);
+  });
+
   it('oyuncu silinince geçmişte adı kalır', async () => {
     const view = (await api('GET', `/api/groups/${groupId}`, { token: admin })).data;
     const victim = view.players.find((p) => p.name === 'Can');

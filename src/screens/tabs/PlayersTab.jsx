@@ -5,6 +5,8 @@ import { PhotoSheet } from '../../components/PhotoPicker';
 import { PlayerCard } from '../../components/PlayerCard';
 import { Button, Chip, Empty, Field, Icon, IconButton, Sheet, useToast } from '../../components/ui';
 import { ROLES, ROLE_BY_ID } from '../../lib/constants';
+import { fmtRemaining } from '../../lib/format';
+import { playerInviteText, shareOrCopy } from '../../lib/invite';
 
 import { NO_STATS, useGroupStats } from '../../api/useGroupStats';
 
@@ -175,6 +177,18 @@ export function PlayersTab({ group, run }) {
               }
             : undefined
         }
+        invite={editing && editing !== 'new' ? group.playerInvites?.[editing.id] : undefined}
+        onInvite={
+          editing && editing !== 'new' && !editing.claimedBy
+            ? async () => {
+                const out = await run('POST', `/players/${editing.id}/invite`);
+                const how = await shareOrCopy(
+                  playerInviteText({ playerName: editing.name, groupName: group.name, code: out.code }),
+                );
+                if (how === 'copied') toast('Bağlantı kopyalandı. WhatsApp\'tan gönderebilirsin.');
+              }
+            : undefined
+        }
       />
       {/* Hesabı olmayan oyuncunun fotoğrafını yönetici ekler; hesabı olan kendi selfiesini Grup sekmesinden koyar. */}
       <PhotoSheet
@@ -204,7 +218,7 @@ export function PlayersTab({ group, run }) {
   );
 }
 
-function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto }) {
+function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto, invite, onInvite }) {
   const [form, setForm] = useState({
     name: player?.name ?? '',
     role: player?.role ?? 'her',
@@ -212,6 +226,19 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto }) {
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [inviting, setInviting] = useState(false);
+
+  async function sendInvite() {
+    setInviting(true);
+    setError(null);
+    try {
+      await onInvite();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setInviting(false);
+    }
+  }
 
   async function submit(e) {
     e.preventDefault();
@@ -246,6 +273,21 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto }) {
                 Fotoğrafını {player.claimedBy} kendi hesabından ekler (Grup sekmesi, Kartın).
               </p>
             ))}
+          {/* Havuzdaki ama uygulamaya girmemiş oyuncu: kişisel bağlantıyla bu karta kavuşur. */}
+          {player && onInvite && (
+            <div className="w-full rounded-3xl bg-ink-800 p-4">
+              <p className="text-sm font-semibold">Uygulamada değil</p>
+              <p className="mt-1 text-xs leading-relaxed text-ink-300">
+                Bağlantıyı gönder. {player.name} girince bu kartla eşleşir; geçmiş maçları, golleri ve puanı onunla gelir.
+              </p>
+              <Button size="sm" icon="link" className="mt-3 w-full" onClick={sendInvite} loading={inviting}>
+                {invite ? 'Bağlantıyı tekrar gönder' : 'Davet bağlantısı gönder'}
+              </Button>
+              {invite && (
+                <p className="mt-2 text-center text-xs text-ink-400">{fmtRemaining(invite.expiresAt)} daha geçerli</p>
+              )}
+            </div>
+          )}
         </div>
         <div className="space-y-5">
           <Field label="Ad">

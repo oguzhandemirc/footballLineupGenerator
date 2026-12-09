@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../api/AuthContext';
 import { api } from '../api/client';
 import { EmptyGoal } from '../components/art';
+import { PlayerCard } from '../components/PlayerCard';
 import { Button, Empty, Icon, IconButton, Spinner, useToast } from '../components/ui';
 import { navigate } from '../hooks/useHashRoute';
 import { ROLES, ROLE_BY_ID } from '../lib/constants';
@@ -29,10 +30,16 @@ export function InviteScreen({ code }) {
     setBusy(true);
     setError(null);
     try {
-      const body = choice.kind === 'claim' ? { playerId: choice.playerId } : choice.kind === 'new' ? { role: choice.role } : {};
+      const body = invite.player
+        ? {}
+        : choice.kind === 'claim'
+          ? { playerId: choice.playerId }
+          : choice.kind === 'new'
+            ? { role: choice.role }
+            : {};
       const out = await api(`/invites/${code}/join`, { method: 'POST', body });
       await refresh();
-      toast(`${invite.group.name} grubuna katıldın`);
+      toast(invite.player ? `Kartın hesabına bağlandı: ${invite.player.name}` : `${invite.group.name} grubuna katıldın`);
       navigate(`/g/${out.groupId}/mac`);
     } catch (e) {
       setError(e.message);
@@ -51,7 +58,7 @@ export function InviteScreen({ code }) {
       ) : invite.status !== 'active' ? (
         <Empty
           art={<EmptyGoal />}
-          title="Kod geçersiz"
+          title={invite.status === 'claimed' ? 'Bağlantı kullanılmış' : 'Kod geçersiz'}
           action={
             <Button variant="ghost" onClick={() => navigate('/')}>
               Gruplarıma dön
@@ -60,6 +67,8 @@ export function InviteScreen({ code }) {
         >
           {invite.message}
         </Empty>
+      ) : invite.player ? (
+        <PersonalInvite invite={invite} busy={busy} error={error} onJoin={join} />
       ) : (
         <>
           <div className="mt-8">
@@ -136,6 +145,45 @@ export function InviteScreen({ code }) {
         </>
       )}
     </div>
+  );
+}
+
+/** Yöneticinin havuza eklediği oyuncuya özel bağlantı: seçim yok, kart zaten hazır. */
+function PersonalInvite({ invite, busy, error, onJoin }) {
+  const p = invite.player;
+  return (
+    <>
+      <div className="mt-8">
+        <p className="display-kicker">{invite.group.name}</p>
+        <h1 className="display-xl break-words">Kartın hazır</h1>
+      </div>
+      <div className="mt-6 flex items-center gap-5 rounded-4xl bg-ink-900 p-5">
+        <motion.div
+          initial={{ rotateY: 90, opacity: 0 }}
+          animate={{ rotateY: 0, opacity: 1 }}
+          transition={{ type: 'spring', stiffness: 160, damping: 16, delay: 0.15 }}
+          className="shrink-0"
+        >
+          <PlayerCard player={{ name: p.name, role: p.role, photoId: p.photoId, score: null }} size="md" />
+        </motion.div>
+        <div className="min-w-0">
+          <p className="font-display text-2xl font-extrabold uppercase leading-tight">{p.name}</p>
+          <p className="mt-1 text-sm text-ink-300">{ROLE_BY_ID[p.role]?.label}</p>
+          <p className="mt-3 text-sm leading-relaxed text-ink-300">
+            Yönetici seni bu adla gruba eklemiş. Katıldığında oynadığın maçlar, gollerin ve aldığın puanlar seninle gelir.
+          </p>
+        </div>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <Info value={invite.group.memberCount} label="üye" />
+        <Info value={fmtRemaining(invite.expiresAt)} label="kaldı" small />
+      </div>
+      {error && <p className="mt-4 rounded-2xl bg-live/15 px-4 py-3 text-sm text-live">{error}</p>}
+      <Button size="lg" className="mt-6 w-full" onClick={onJoin} loading={busy}>
+        {invite.alreadyMember ? 'Kartı hesabıma bağla' : 'Kartımı al, gruba katıl'}
+      </Button>
+      <p className="mt-3 text-center text-xs text-ink-400">Bu sen değilsen bağlantıyı kullanma; yöneticiye haber ver.</p>
+    </>
   );
 }
 

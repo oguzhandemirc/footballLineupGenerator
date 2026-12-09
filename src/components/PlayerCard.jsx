@@ -76,15 +76,13 @@ export const PlayerCard = forwardRef(function PlayerCard(
       {selected && (
         <span className="pointer-events-none absolute -inset-1.5 rounded-[14px] ring-2 ring-lime-400 shadow-[0_0_24px_rgba(210,255,60,.45)]" />
       )}
-      {offPosition && !selected && (
-        <span className="pointer-events-none absolute -inset-1 rounded-[12px] border-2 border-dashed border-live/80" />
-      )}
       <div
         className="absolute inset-0 drop-shadow-[0_6px_10px_rgba(0,0,0,.55)]"
         style={{ backgroundImage: `url(${tier.img})`, backgroundRepeat: 'no-repeat', ...CARD_CROP }}
       />
       {/* puan + mevki (sol üst) */}
-      <div className="absolute left-[14%] top-[15%] flex flex-col items-center leading-none" style={{ color: tier.ink }}>
+      {/* z-10: geniş yüzlü fotoğraf puanı ve mevkiyi örtmesin */}
+      <div className="absolute left-[14%] top-[15%] z-10 flex flex-col items-center leading-none" style={{ color: tier.ink }}>
         <span className="font-display font-extrabold" style={{ fontSize: s.rating }}>
           {player?.score ?? role?.short ?? ''}
         </span>
@@ -106,12 +104,13 @@ export const PlayerCard = forwardRef(function PlayerCard(
           style={{ WebkitMaskImage: FADE, maskImage: FADE }}
         />
       )}
-      {/* takım rengi forma: FIFA'daki kulüp armasının yeri (puanın altı) */}
+      {/* takım rengi forma. Fotoğraflı kartta FIFA'daki kulüp arması gibi en altta (puan ve mevkinin
+          üstüne binmesin); fotoğrafsız kartta yüzün yerinde büyük durur. */}
       {bib && (
         <svg
           viewBox="0 0 40 40"
-          className={photo ? 'absolute left-[12%] top-[33%]' : 'absolute right-[13%] top-[17%]'}
-          style={{ width: s.w * (photo ? 0.22 : 0.36), height: s.w * (photo ? 0.22 : 0.36) }}
+          className={photo ? 'absolute left-1/2 top-[83%] -translate-x-1/2' : 'absolute right-[13%] top-[17%]'}
+          style={{ width: s.w * (photo ? 0.15 : 0.36), height: s.w * (photo ? 0.15 : 0.36) }}
           aria-hidden
         >
           <path

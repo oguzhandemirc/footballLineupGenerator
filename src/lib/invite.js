@@ -9,6 +9,29 @@ export function inviteLink(code) {
   return `${base}#/davet/${code}`;
 }
 
+/**
+ * Metni telefonun paylaşım menüsüyle gönderir; menü yoksa panoya kopyalar.
+ * @returns {Promise<'shared'|'copied'|'cancelled'>}
+ */
+export async function shareOrCopy(text) {
+  try {
+    if (navigator.share) {
+      await navigator.share({ text });
+      return 'shared';
+    }
+    await navigator.clipboard.writeText(text);
+    return 'copied';
+  } catch (e) {
+    if (e?.name === 'AbortError') return 'cancelled';
+    throw e;
+  }
+}
+
+/** Hesabı olmayan oyuncuya gönderilen kişisel davet metni. */
+export function playerInviteText({ playerName, groupName, code }) {
+  return `${playerName}, ${groupName} grubunda kartın hazır. Bu bağlantıyla gir, geçmiş maçların, gollerin ve puanın seninle gelsin: ${inviteLink(code)}`;
+}
+
 // Davet süresi seçenekleri (dakika).
 export const TTL_PRESETS = [
   { label: '1 saat', minutes: 60 },

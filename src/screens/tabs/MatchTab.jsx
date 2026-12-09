@@ -8,7 +8,7 @@ import { DateTimeField } from '../../components/DateTimePicker';
 import { Pitch } from '../../components/Pitch';
 import { Button, Empty, Field, Icon, IconButton, Segmented, Sheet, TeamBadge, useToast } from '../../components/ui';
 import { balanceTeams } from '../../lib/balance';
-import { BIB_COLORS, ROWS } from '../../lib/constants';
+import { BIB_COLORS, ROLES, ROWS } from '../../lib/constants';
 import { WEEKDAYS, capitalize, fmtKickoff, fmtMinute, fmtNum, fmtSchedule, fmtWeekday } from '../../lib/format';
 import { arrangeTeam, balanceVerdict, swapSlots } from '../../lib/lineup';
 import { lineupText } from '../../lib/share';
@@ -154,6 +154,18 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
   const [drawing, setDrawing] = useState(false);
   const [history, setHistory] = useState([]);
   const [view, setView] = useState('saha');
+  // Masaüstünde sol sütunu kaydırıp sahayı büyütür; dar ekranda sütunlar zaten alt alta.
+  const [wideWanted, setWideWanted] = useState(false);
+  const desktop = useMedia('(min-width: 1024px)');
+  const wide = wideWanted && desktop;
+  const leftRef = useRef(null);
+  useEffect(() => {
+    // React 18 `inert` özelliğini tanımıyor: gizlenen sütuna klavyeyle girilmesin.
+    const el = leftRef.current;
+    if (!el) return;
+    if (wide) el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  }, [wide]);
   const statsById = useGroupStats(group);
   const schedule = match.scheduleId ? group.schedules?.find((s) => s.id === match.scheduleId) : null;
   /** İyimser güncelleme: yalnız bu maçın kadrosunu değiştir. */
@@ -254,82 +266,98 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
   const canSeeScores = group.canSeeScores;
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)] lg:items-start">
-      <section className="space-y-5">
-        {group.pendingRating && <RatingBanner pending={group.pendingRating} onOpen={() => openMatch(group.pendingRating.matchId)} />}
+    <div
+      className={`grid gap-8 lg:items-start lg:transition-[grid-template-columns,column-gap] lg:duration-500 lg:ease-[cubic-bezier(.22,.8,.24,1)] motion-reduce:transition-none ${
+        wide ? 'lg:grid-cols-[minmax(0,0px)_minmax(0,1fr)] lg:gap-x-0' : 'lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]'
+      }`}
+    >
+      <section
+        ref={leftRef}
+        aria-hidden={wide || undefined}
+        className={`lg:overflow-hidden lg:transition-[opacity,transform] lg:duration-300 motion-reduce:transition-none ${
+          wide ? 'lg:pointer-events-none lg:-translate-x-8 lg:opacity-0' : 'lg:delay-150'
+        }`}
+      >
+        <div className="space-y-5 lg:w-[420px]">
+          {group.pendingRating && <RatingBanner pending={group.pendingRating} onOpen={() => openMatch(group.pendingRating.matchId)} />}
 
-        <div>
-          <p className="display-kicker">{match.startsAt ? capitalize(fmtWeekday(match.startsAt)) : 'Sıradaki'}</p>
-          <h1 className="display-xl">Maçı</h1>
-          {schedule && (
-            <p className="mt-2 flex items-center gap-1.5 text-sm text-ink-300">
-              <Icon name="repeat" size={16} className="text-lime-400" />
-              Her {WEEKDAYS[schedule.weekday].toLocaleLowerCase('tr-TR')} {fmtMinute(schedule.minute)} tekrarlanıyor
-            </p>
-          )}
-          {isPast(match) && me.isAdmin && (
-            <p className="mt-2 rounded-2xl bg-paper px-4 py-2 text-sm font-medium text-ink-950">
-              Bu maçın saati geçti. Oynandıysa sonucu gir, oynanmadıysa iptal et.
-            </p>
-          )}
-        </div>
+          <div>
+            <p className="display-kicker">{match.startsAt ? capitalize(fmtWeekday(match.startsAt)) : 'Sıradaki'}</p>
+            <h1 className="display-xl">Maçı</h1>
+            {schedule && (
+              <p className="mt-2 flex items-center gap-1.5 text-sm text-ink-300">
+                <Icon name="repeat" size={16} className="text-lime-400" />
+                Her {WEEKDAYS[schedule.weekday].toLocaleLowerCase('tr-TR')} {fmtMinute(schedule.minute)} tekrarlanıyor
+              </p>
+            )}
+            {isPast(match) && me.isAdmin && (
+              <p className="mt-2 rounded-2xl bg-paper px-4 py-2 text-sm font-medium text-ink-950">
+                Bu maçın saati geçti. Oynandıysa sonucu gir, oynanmadıysa iptal et.
+              </p>
+            )}
+          </div>
 
-        <MatchTicket
-          teams={match.teams}
-          startsAt={match.startsAt}
-          place={match.place}
-          going={att.goingCount}
-          capacity={match.capacity}
-          onClick={me.isAdmin ? () => setSheet('edit') : undefined}
-        />
+          <MatchTicket
+            teams={match.teams}
+            startsAt={match.startsAt}
+            place={match.place}
+            going={att.goingCount}
+            capacity={match.capacity}
+            onClick={me.isAdmin ? () => setSheet('edit') : undefined}
+          />
 
-        {me.playerId ? (
-          <div className="rounded-4xl bg-ink-900 p-4">
-            <p className="px-1 text-sm text-ink-300">
-              {myStatus?.going
-                ? mySquadIndex >= 0
-                  ? `Kadrodasın: ${mySquadIndex + 1}. sıradasın.`
-                  : `Yedektesin: ${myBenchIndex + 1}. sıradasın. Biri vazgeçerse kadroya girersin.`
-                : myStatus
-                  ? 'Bu hafta gelemiyorsun.'
-                  : 'Bu maça geliyor musun?'}
-            </p>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <Button
-                size="lg"
-                variant={myStatus?.going ? 'lime' : 'ghost'}
-                icon="check"
-                onClick={() => rsvp(me.playerId, myStatus?.going ? null : true)}
-              >
-                Geliyorum
-              </Button>
-              <Button
-                size="lg"
-                variant={myStatus && !myStatus.going ? 'paper' : 'ghost'}
-                icon="x"
-                onClick={() => rsvp(me.playerId, myStatus && !myStatus.going ? null : false)}
-              >
-                Gelemiyorum
-              </Button>
+          {me.playerId ? (
+            <div className="rounded-4xl bg-ink-900 p-4">
+              <p className="px-1 text-sm text-ink-300">
+                {myStatus?.going
+                  ? mySquadIndex >= 0
+                    ? `Kadrodasın: ${mySquadIndex + 1}. sıradasın.`
+                    : `Yedektesin: ${myBenchIndex + 1}. sıradasın. Biri vazgeçerse kadroya girersin.`
+                  : myStatus
+                    ? 'Bu hafta gelemiyorsun.'
+                    : 'Bu maça geliyor musun?'}
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <Button
+                  size="lg"
+                  variant={myStatus?.going ? 'lime' : 'ghost'}
+                  icon="check"
+                  onClick={() => rsvp(me.playerId, myStatus?.going ? null : true)}
+                >
+                  Geliyorum
+                </Button>
+                <Button
+                  size="lg"
+                  variant={myStatus && !myStatus.going ? 'paper' : 'ghost'}
+                  icon="x"
+                  onClick={() => rsvp(me.playerId, myStatus && !myStatus.going ? null : false)}
+                >
+                  Gelemiyorum
+                </Button>
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="rounded-4xl bg-ink-900 p-4 text-sm text-ink-300">
-            Gruptaki oyuncu kaydın seçili değil. Katılım bildirmek için{' '}
-            <a className="font-semibold text-lime-400 underline" href={`#/g/${group.id}/grup`}>
-              Grup
-            </a>{' '}
-            sekmesinden kendini seç.
-          </div>
-        )}
+          ) : (
+            <div className="rounded-4xl bg-ink-900 p-4 text-sm text-ink-300">
+              Gruptaki oyuncu kaydın seçili değil. Katılım bildirmek için{' '}
+              <a className="font-semibold text-lime-400 underline" href={`#/g/${group.id}/grup`}>
+                Grup
+              </a>{' '}
+              sekmesinden kendini seç.
+            </div>
+          )}
 
-        <AttendanceBoard
-          att={att}
-          capacity={match.capacity}
-          playersById={playersById}
-          isAdmin={me.isAdmin}
-          onSet={rsvp}
-        />
+          <AttendanceBoard
+            att={att}
+            capacity={match.capacity}
+            playersById={playersById}
+            isAdmin={me.isAdmin}
+            onSet={rsvp}
+            onAdd={async (body) => {
+              await run('POST', '/players', { ...body, attendMatchId: match.id });
+              toast(`${body.name} havuza eklendi ve maça yazıldı`);
+            }}
+          />
+        </div>
       </section>
 
       <section className="space-y-5">
@@ -344,6 +372,16 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
               <Segmented value={view} onChange={setView} options={VIEW_OPTIONS} className="mr-1 hidden w-72 lg:flex" />
               {me.isAdmin && (
                 <IconButton icon="undo" label="Geri al" onClick={undo} disabled={!history.length} />
+              )}
+              {view === 'saha' && (
+                <IconButton
+                  icon={wide ? 'collapse' : 'expand'}
+                  label={wide ? 'Eski düzene dön' : 'Sahayı genişlet'}
+                  aria-pressed={wide}
+                  onClick={() => setWideWanted((w) => !w)}
+                  className="hidden lg:inline-flex"
+                  variant={wide ? 'lime' : 'ghost'}
+                />
               )}
               <IconButton icon="share" label="WhatsApp'a paylaş" onClick={share} />
             </div>
@@ -377,6 +415,7 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
                   editable={me.isAdmin}
                   onSwap={swap}
                   statsById={statsById}
+                  reserve={wide ? RESERVE_WIDE : undefined}
                   drawKey={String(lineup.meta?.drawnAt ?? 'x')}
                 />
                 {me.isAdmin && (
@@ -500,10 +539,25 @@ function RatingBanner({ pending, onOpen }) {
 }
 
 // "Gelmiyor" ve "Cevap yok" listeleri bundan uzunsa ilk birkaç ad + "+N kişi" gösterilir.
+const RESERVE_WIDE = 250; // genişletilmiş sahada yalnız başlık + takım satırı düşülür
+
+/** CSS medya sorgusu eşleşiyor mu; pencere boyutu değişince güncellenir. */
+function useMedia(query) {
+  const [hit, setHit] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setHit(mq.matches);
+    on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, [query]);
+  return hit;
+}
+
 const COLLAPSE_AT = 8;
 const COLLAPSED_SHOW = 6;
 
-function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet }) {
+function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd }) {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState({});
   const fill = Math.min(1, att.squad.length / capacity);
@@ -577,45 +631,176 @@ function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet }) {
           <Button variant="outline" size="sm" className="mt-4" icon="edit" onClick={() => setOpen(true)}>
             Katılımı düzenle
           </Button>
-          <Sheet open={open} onClose={() => setOpen(false)} kicker="Yönetici" title="Katılım">
-            <p className="mb-3 text-sm text-ink-300">
-              Telefonu olmayan ya da uygulamaya girmeyen oyuncular için sen işaretle.
-            </p>
-            <ul className="divide-y divide-ink-700">
-              {Object.values(playersById)
-                .filter((p) => !p.archived)
-                .sort((a, b) => a.name.localeCompare(b.name, 'tr'))
-                .map((p) => {
-                  const state = att.squad.includes(p.id) || att.bench.includes(p.id) ? true : att.notGoing.includes(p.id) ? false : null;
-                  return (
-                    <li key={p.id} className="flex items-center justify-between gap-2 py-2.5">
-                      <span className="truncate font-medium">{p.name}</span>
-                      <span className="flex shrink-0 gap-1">
-                        {[
-                          [true, 'Geliyor'],
-                          [false, 'Gelmiyor'],
-                          [null, 'Boş'],
-                        ].map(([v, l]) => (
-                          <button
-                            key={l}
-                            type="button"
-                            onClick={() => onSet(p.id, v)}
-                            className={`h-10 rounded-full px-3 text-xs font-semibold ${
-                              state === v ? (v === true ? 'bg-lime-400 text-ink-950' : 'bg-paper text-ink-950') : 'bg-ink-800 text-ink-300'
-                            }`}
-                          >
-                            {l}
-                          </button>
-                        ))}
-                      </span>
-                    </li>
-                  );
-                })}
-            </ul>
-          </Sheet>
+          <AttendanceEditor
+            open={open}
+            onClose={() => setOpen(false)}
+            att={att}
+            playersById={playersById}
+            onSet={onSet}
+            onAdd={onAdd}
+          />
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Yönetici katılımı herkes adına işaretler: telefonla haber veren, uygulamaya hiç girmemiş biri de olur.
+ * Arama kutusuna havuzda olmayan bir ad yazılırsa mevki ve puanla havuza eklenip maça "geliyor" yazılır.
+ */
+function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd }) {
+  const [q, setQ] = useState('');
+  const [draft, setDraft] = useState({ role: 'her', score: 65 });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    if (!open) {
+      setQ('');
+      setError(null);
+    }
+  }, [open]);
+
+  const norm = (s) => s.toLocaleLowerCase('tr-TR').trim();
+  const query = norm(q);
+  const players = Object.values(playersById)
+    .filter((p) => !p.archived)
+    .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+  const shown = query ? players.filter((p) => norm(p.name).includes(query)) : players;
+  const canAdd = query.length >= 2 && !players.some((p) => norm(p.name) === query);
+  // Benzer adlar varken yazan kişi büyük ihtimalle arıyor: form ancak istenince açılır.
+  const [adding, setAdding] = useState(false);
+  useEffect(() => setAdding(false), [query]);
+  const showForm = canAdd && (shown.length === 0 || adding);
+
+  async function add(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await onAdd({ name: q.trim(), role: draft.role, score: draft.score });
+      setQ('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet open={open} onClose={onClose} kicker="Yönetici" title="Katılım">
+      <p className="mb-3 text-sm text-ink-300">
+        Telefonla haber veren ya da uygulamaya girmeyen arkadaşları sen işaretle. Listede yoksa adını yaz, havuza ekle.
+      </p>
+      <label className="relative block">
+        <Icon name="search" size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-ink-400" />
+        <input
+          className="field pl-11"
+          value={q}
+          maxLength={30}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Ara ya da yeni ad yaz"
+          aria-label="Oyuncu ara ya da yeni ad yaz"
+        />
+      </label>
+
+      <AnimatePresence initial={false}>
+        {canAdd && !showForm && (
+          <motion.button
+            key="ac"
+            type="button"
+            onClick={() => setAdding(true)}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="mt-3 flex h-11 w-full items-center gap-2 rounded-full border border-dashed border-ink-600 px-4 text-sm font-medium text-ink-200 hover:border-lime-400 hover:text-lime-400"
+          >
+            <Icon name="userPlus" size={18} />
+            <span className="truncate">“{q.trim()}” adıyla yeni oyuncu ekle</span>
+          </motion.button>
+        )}
+        {showForm && (
+          <motion.form
+            key="yeni"
+            onSubmit={add}
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="overflow-hidden"
+          >
+            <div className="mt-3 space-y-3 rounded-3xl bg-ink-800 p-4">
+              <p className="text-sm">
+                <span className="font-semibold">{q.trim()}</span>
+                <span className="text-ink-300"> havuzda yok. Mevkisini ve gücünü seç, maça yazalım.</span>
+              </p>
+              <div className="grid grid-cols-4 gap-2">
+                {ROLES.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setDraft((d) => ({ ...d, role: r.id }))}
+                    className={`h-10 rounded-full text-sm font-medium ${draft.role === r.id ? 'bg-lime-400 text-ink-950' : 'bg-ink-700'}`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-3">
+                <input
+                  type="range"
+                  min="1"
+                  max="99"
+                  value={draft.score}
+                  onChange={(e) => setDraft((d) => ({ ...d, score: Number(e.target.value) }))}
+                  className="w-full accent-lime-400"
+                  aria-label="Güç"
+                />
+                <span className="w-9 text-right font-display text-2xl font-extrabold leading-none text-lime-400">
+                  {draft.score}
+                </span>
+              </div>
+              {error && <p className="text-sm text-live">{error}</p>}
+              <Button type="submit" icon="userPlus" className="w-full" loading={busy}>
+                Havuza ekle, geliyor yaz
+              </Button>
+            </div>
+          </motion.form>
+        )}
+      </AnimatePresence>
+
+      <ul className="mt-2 divide-y divide-ink-700">
+        {shown.map((p) => {
+          const state = att.squad.includes(p.id) || att.bench.includes(p.id) ? true : att.notGoing.includes(p.id) ? false : null;
+          return (
+            <li key={p.id} className="flex items-center justify-between gap-2 py-2.5">
+              <span className="min-w-0">
+                <span className="block truncate font-medium">{p.name}</span>
+                {!p.claimedBy && <span className="block text-xs text-ink-400">Uygulamada değil</span>}
+              </span>
+              <span className="flex shrink-0 gap-1">
+                {[
+                  [true, 'Geliyor'],
+                  [false, 'Gelmiyor'],
+                  [null, 'Boş'],
+                ].map(([v, l]) => (
+                  <button
+                    key={l}
+                    type="button"
+                    onClick={() => onSet(p.id, v)}
+                    className={`h-10 rounded-full px-3 text-xs font-semibold ${
+                      state === v ? (v === true ? 'bg-lime-400 text-ink-950' : 'bg-paper text-ink-950') : 'bg-ink-800 text-ink-300'
+                    }`}
+                  >
+                    {l}
+                  </button>
+                ))}
+              </span>
+            </li>
+          );
+        })}
+        {!shown.length && !canAdd && <li className="py-4 text-sm text-ink-400">Bu adla oyuncu yok.</li>}
+      </ul>
+    </Sheet>
   );
 }
 
