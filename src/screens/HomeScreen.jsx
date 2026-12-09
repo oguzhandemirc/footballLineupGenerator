@@ -26,7 +26,7 @@ export function HomeScreen() {
       </header>
 
       <div className="mt-8">
-        <p className="display-kicker">Selam {user.displayName}, işte</p>
+        <p className="display-kicker">Selam {user?.displayName}, işte</p>
         <h1 className="display-xl">Grupların</h1>
       </div>
 

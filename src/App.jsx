@@ -1,5 +1,5 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
-import { AuthProvider, useAuth } from './api/AuthContext';
+import { AuthProvider, SessionScope, useAuth } from './api/AuthContext';
 import { Spinner, ToastProvider } from './components/ui';
 import { useHashRoute } from './hooks/useHashRoute';
 import { AuthScreen } from './screens/AuthScreen';
@@ -44,7 +44,7 @@ function Routes() {
         exit={{ opacity: 0, y: -8 }}
         transition={{ duration: 0.22 }}
       >
-        {screen}
+        {user ? <SessionScope>{screen}</SessionScope> : screen}
       </motion.div>
     </AnimatePresence>
   );

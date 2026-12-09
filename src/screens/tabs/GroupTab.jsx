@@ -144,7 +144,7 @@ export function GroupTab({ group, run, reload }) {
               <div className="min-w-0 flex-1">
                 <p className="truncate font-medium">
                   {m.displayName}
-                  {m.userId === user.id && <span className="text-ink-400"> (sen)</span>}
+                  {m.userId === user?.id && <span className="text-ink-400"> (sen)</span>}
                 </p>
                 <p className="text-xs text-ink-400">
                   {m.isOwner ? 'Kurucu' : m.role === 'admin' ? 'Yönetici' : 'Üye'}
@@ -152,7 +152,7 @@ export function GroupTab({ group, run, reload }) {
                   {!m.playerId ? ', oyuncu kaydı yok' : ''}
                 </p>
               </div>
-              {isAdmin && !m.isOwner && m.userId !== user.id && (
+              {isAdmin && !m.isOwner && m.userId !== user?.id && (
                 <div className="flex gap-1">
                   <Button
                     size="sm"

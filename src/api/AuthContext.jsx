@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getToken, onUnauthorized, setToken } from './client';
 
 const AuthContext = createContext(null);
@@ -48,6 +48,17 @@ export function AuthProvider({ children }) {
 
   const value = useMemo(() => ({ ...state, refresh, signIn, signOut }), [state, refresh, signIn, signOut]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+/**
+ * Oturumlu ekranları sarar. Çıkışta ekran geçiş animasyonu bitene kadar eski ekran bir süre daha çizilir;
+ * o arada son oturum bilgisini görsün ki kullanıcı boşken çöküp sayfayı siyah bırakmasın.
+ */
+export function SessionScope({ children }) {
+  const auth = useContext(AuthContext);
+  const last = useRef(auth);
+  if (auth.user) last.current = auth;
+  return <AuthContext.Provider value={auth.user ? auth : last.current}>{children}</AuthContext.Provider>;
 }
 
 // eslint-disable-next-line react-refresh/only-export-components
