@@ -1167,6 +1167,39 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     });
   });
 
+  // Yedekteki oyuncuyu kadroya al, seçilen kadro oyuncusunu yedeğe geçir: "geliyorum" sıraları takas edilir.
+  // Takımlar kurulmuşsa gelen oyuncu gidenin yerine (aynı takım ve mevki) oturur.
+  router.post('/api/groups/:id/matches/:mid/attendance/swap', async (ctx) => {
+    const { user } = await requireAdmin(ctx);
+    const incoming = ctx.body.in;
+    const outgoing = ctx.body.out;
+    if (!isUuid(incoming) || !isUuid(outgoing) || incoming === outgoing) {
+      throw badRequest('Kadroya girecek ve yedeğe geçecek iki farklı oyuncu seç.');
+    }
+    return mutate(ctx, user, async (c) => {
+      const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
+      if (match.status !== 'open') throw conflict('Bu maçın katılımı kapandı.');
+      const { rows } = await c.query(
+        `SELECT player_id, responded_at FROM match_attendance
+          WHERE match_id = $1 AND going AND player_id = ANY($2::uuid[]) FOR UPDATE`,
+        [match.id, [incoming, outgoing]],
+      );
+      const at = Object.fromEntries(rows.map((r) => [r.player_id, r.responded_at]));
+      if (!at[incoming] || !at[outgoing]) throw badRequest('İki oyuncu da bu maça "geliyorum" demiş olmalı.');
+      await c.query(
+        `UPDATE match_attendance SET responded_at = CASE player_id WHEN $2::uuid THEN $4::timestamptz ELSE $5::timestamptz END
+          WHERE match_id = $1 AND player_id IN ($2, $3)`,
+        [match.id, incoming, outgoing, at[outgoing], at[incoming]],
+      );
+      await c.query(
+        `UPDATE match_lineup SET player_id = $2, score_snapshot = (SELECT score FROM players WHERE id = $2)
+          WHERE match_id = $1 AND player_id = $3
+            AND NOT EXISTS (SELECT 1 FROM match_lineup WHERE match_id = $1 AND player_id = $2)`,
+        [match.id, incoming, outgoing],
+      );
+    });
+  });
+
   router.put('/api/groups/:id/matches/:mid/lineup', async (ctx) => {
     const { user } = await requireAdmin(ctx);
     return mutate(ctx, user, async (c) => {

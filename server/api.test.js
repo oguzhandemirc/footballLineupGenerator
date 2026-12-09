@@ -487,6 +487,39 @@ describe('grup, davet, maç, puanlama', () => {
     ).toBe(409);
   });
 
+  it('yönetici yedekteki oyuncuyu kadrodakiyle takas eder', async () => {
+    const view = (
+      await api('POST', `/api/groups/${groupId}/matches`, {
+        token: admin,
+        body: { startsAt: Date.now() + 12 * 24 * 3600 * 1000, capacity: 4 },
+      })
+    ).data;
+    const match = view.matches.at(-1);
+    const ids = view.players.slice(0, 5).map((p) => p.id);
+    for (const pid of ids) {
+      await api('PUT', `/api/groups/${groupId}/matches/${match.id}/attendance/${pid}`, {
+        token: admin,
+        body: { going: true },
+      });
+      await new Promise((r) => setTimeout(r, 5)); // sıra belli olsun
+    }
+    const [first, , , , last] = ids; // last yedekte
+    const bad = await api('POST', `/api/groups/${groupId}/matches/${match.id}/attendance/swap`, {
+      token: memberToken,
+      body: { in: last, out: first },
+    });
+    expect(bad.status).toBe(403);
+    const r = await api('POST', `/api/groups/${groupId}/matches/${match.id}/attendance/swap`, {
+      token: admin,
+      body: { in: last, out: first },
+    });
+    expect(r.status).toBe(200);
+    const att = r.data.matches.find((x) => x.id === match.id).attendance.filter((a) => a.going);
+    const order = att.sort((a, b) => a.respondedAt - b.respondedAt).map((a) => a.playerId);
+    expect(order.indexOf(last)).toBeLessThan(order.indexOf(first));
+    expect(order.at(-1)).toBe(first);
+  });
+
   it('oyuncu silinince geçmişte adı kalır', async () => {
     const view = (await api('GET', `/api/groups/${groupId}`, { token: admin })).data;
     const victim = view.players.find((p) => p.name === 'Can');

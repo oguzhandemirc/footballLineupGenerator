@@ -352,6 +352,10 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
             playersById={playersById}
             isAdmin={me.isAdmin}
             onSet={rsvp}
+            onSwap={async (inId, outId) => {
+              await run('POST', `/matches/${match.id}/attendance/swap`, { in: inId, out: outId });
+              toast(`${playersById[inId]?.name} kadroya girdi, ${playersById[outId]?.name} yedeğe geçti`);
+            }}
             onAdd={async (body) => {
               await run('POST', '/players', { ...body, attendMatchId: match.id });
               toast(`${body.name} havuza eklendi ve maça yazıldı`);
@@ -361,11 +365,25 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
       </section>
 
       <section className="space-y-5">
-        <div className="flex items-end justify-between gap-3">
-          <div>
-            <p className="display-kicker">Takımlar</p>
-            <h2 className="display-lg">Kadro</h2>
-          </div>
+        <div className={`flex justify-between gap-3 ${wide ? 'items-center' : 'items-end'}`}>
+          {/* Genişletilmiş görünümde büyük başlık yerine eylemler: saha ekrana kaydırmasız sığsın. */}
+          {wide && lineup && me.isAdmin ? (
+            <div className="flex gap-2">
+              <Button variant="ghost" icon="dice" onClick={draw}>
+                Tekrar kar
+              </Button>
+              <Button icon="whistle" onClick={() => setSheet('result')}>
+                Sonucu gir
+              </Button>
+            </div>
+          ) : wide ? (
+            <h2 className="font-display text-3xl font-extrabold uppercase leading-none">Kadro</h2>
+          ) : (
+            <div>
+              <p className="display-kicker">Takımlar</p>
+              <h2 className="display-lg">Kadro</h2>
+            </div>
+          )}
           {lineup && (
             <div className="flex items-center gap-2">
               {/* Geniş ekranda görünüm seçici başlık satırında: saha ekrana sığsın diye dikey yer kazanılır. */}
@@ -405,7 +423,12 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
           </div>
         ) : (
           <>
-            <TeamsHeader match={match} isAdmin={me.isAdmin} onEdit={() => setSheet('teams')} />
+            <TeamsHeader
+              match={match}
+              isAdmin={me.isAdmin}
+              onEdit={() => setSheet('teams')}
+              averages={canSeeScores ? teamAverages(lineup, playersById) : null}
+            />
             <Segmented value={view} onChange={setView} options={VIEW_OPTIONS} className="lg:hidden" />
             {view === 'saha' && (
               <>
@@ -415,10 +438,10 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
                   editable={me.isAdmin}
                   onSwap={swap}
                   statsById={statsById}
-                  reserve={wide ? RESERVE_WIDE : undefined}
+                  reserve={wide ? RESERVE_FIT : undefined}
                   drawKey={String(lineup.meta?.drawnAt ?? 'x')}
                 />
-                {me.isAdmin && (
+                {me.isAdmin && !wide && (
                   <p className="flex items-center justify-center gap-2 text-center text-sm text-ink-400">
                     <Icon name="swap" size={16} />
                     Yer değiştirmek için kartı sürükle ya da iki karta sırayla dokun.
@@ -430,7 +453,7 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
             {view === 'denge' && (
               <BalancePanel lineup={lineup} playersById={playersById} canSeeScores={canSeeScores} />
             )}
-            {me.isAdmin && (
+            {me.isAdmin && !wide && (
               <div className="grid grid-cols-2 gap-2">
                 <Button size="lg" variant="ghost" icon="dice" onClick={draw}>
                   Tekrar kar
@@ -539,7 +562,8 @@ function RatingBanner({ pending, onOpen }) {
 }
 
 // "Gelmiyor" ve "Cevap yok" listeleri bundan uzunsa ilk birkaç ad + "+N kişi" gösterilir.
-const RESERVE_WIDE = 250; // genişletilmiş sahada yalnız başlık + takım satırı düşülür
+// Genişletilmiş saha: üstü ölçülür, altta yalnız sabit alt menü payı; uzun kenar en çok kısa kenarın 2,1 katı.
+const RESERVE_FIT = { bottom: 112, maxRatio: 2.1 };
 
 /** CSS medya sorgusu eşleşiyor mu; pencere boyutu değişince güncellenir. */
 function useMedia(query) {
@@ -557,8 +581,9 @@ function useMedia(query) {
 const COLLAPSE_AT = 8;
 const COLLAPSED_SHOW = 6;
 
-function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd }) {
+function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd, onSwap }) {
   const [open, setOpen] = useState(false);
+  const [swapIn, setSwapIn] = useState(null);
   const [expanded, setExpanded] = useState({});
   const fill = Math.min(1, att.squad.length / capacity);
   const groups = [
@@ -595,21 +620,35 @@ function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd }) 
                 <p className="mb-1.5 text-xs font-semibold text-ink-400">
                   {g.label} ({g.ids.length})
                 </p>
+                {g.key === 'bench' && (
+                  <p className="-mt-1 mb-2 text-xs text-ink-400">
+                    “Geliyorum” sırasına göre: kontenjan dolduktan sonra yazanlar yedekte.
+                    {isAdmin ? ' Kadroya almak için yedekteki oyuncuya dokun.' : ''}
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-1.5">
                   <AnimatePresence>
-                    {shown.map((id, i) => (
-                      <motion.span
-                        layout
-                        key={id}
-                        initial={{ scale: 0.6, opacity: 0 }}
-                        animate={{ scale: 1, opacity: 1 }}
-                        exit={{ scale: 0.6, opacity: 0 }}
-                        className={`rounded-full px-3 py-1.5 text-sm font-medium ${g.tone}`}
-                      >
-                        {g.key === 'squad' || g.key === 'bench' ? `${i + 1}. ` : ''}
-                        {playersById[id]?.name ?? '?'}
-                      </motion.span>
-                    ))}
+                    {shown.map((id, i) => {
+                      const swappable = isAdmin && g.key === 'bench';
+                      const Tag = swappable ? motion.button : motion.span;
+                      return (
+                        <Tag
+                          layout
+                          key={id}
+                          {...(swappable ? { type: 'button', onClick: () => setSwapIn(id) } : {})}
+                          initial={{ scale: 0.6, opacity: 0 }}
+                          animate={{ scale: 1, opacity: 1 }}
+                          exit={{ scale: 0.6, opacity: 0 }}
+                          className={`rounded-full px-3 py-1.5 text-sm font-medium ${g.tone} ${
+                            swappable ? 'inline-flex items-center gap-1.5 hover:bg-white' : ''
+                          }`}
+                        >
+                          {g.key === 'squad' || g.key === 'bench' ? `${i + 1}. ` : ''}
+                          {playersById[id]?.name ?? '?'}
+                          {swappable && <Icon name="swap" size={14} />}
+                        </Tag>
+                      );
+                    })}
                   </AnimatePresence>
                   {collapsible && (
                     <button
@@ -631,6 +670,29 @@ function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd }) 
           <Button variant="outline" size="sm" className="mt-4" icon="edit" onClick={() => setOpen(true)}>
             Katılımı düzenle
           </Button>
+          <Sheet open={Boolean(swapIn)} onClose={() => setSwapIn(null)} kicker="Yedekten" title="Kadroya al">
+            <p className="mb-4 text-sm text-ink-300">
+              <span className="font-semibold text-ink-100">{playersById[swapIn]?.name}</span> kadroya girsin. Yerine kim
+              yedeğe geçsin? Takımlar kurulduysa {playersById[swapIn]?.name} onun yerine oynar.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {att.squad.map((id, i) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={async () => {
+                    const inId = swapIn;
+                    setSwapIn(null);
+                    await onSwap(inId, id);
+                  }}
+                  className="flex h-12 items-center gap-2 rounded-full bg-ink-800 px-4 text-left text-sm font-medium hover:bg-ink-700"
+                >
+                  <span className="text-ink-400">{i + 1}.</span>
+                  <span className="truncate">{playersById[id]?.name ?? '?'}</span>
+                </button>
+              ))}
+            </div>
+          </Sheet>
           <AttendanceEditor
             open={open}
             onClose={() => setOpen(false)}
@@ -818,13 +880,31 @@ function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd }) {
   );
 }
 
-function TeamsHeader({ match, isAdmin, onEdit }) {
+/** Takımların ortalama gücü (puanı bilinmeyen oyuncu sayılmaz). */
+function teamAverages(lineup, playersById) {
+  return lineup.teams.map((t) => {
+    const scores = ROWS.flatMap((r) => t.slots[r])
+      .map((id) => playersById[id]?.score)
+      .filter((x) => x != null);
+    return scores.length ? scores.reduce((s, x) => s + x, 0) / scores.length : null;
+  });
+}
+
+function TeamsHeader({ match, isAdmin, onEdit, averages }) {
   return (
     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-4xl bg-ink-900 p-3">
       {match.teams.map((t, i) => (
         <div key={i} className={`flex min-w-0 items-center gap-2 ${i === 1 ? 'order-3 flex-row-reverse text-right' : ''}`}>
           <TeamBadge color={t.color} name={t.name} size={36} />
-          <span className="truncate font-display text-lg font-extrabold uppercase leading-none">{t.name}</span>
+          <span className="min-w-0">
+            <span className="block truncate font-display text-lg font-extrabold uppercase leading-none">{t.name}</span>
+            {averages?.[i] != null && (
+              <span className="mt-0.5 block text-xs text-ink-400">
+                Ortalama güç{' '}
+                <span className="font-display text-sm font-extrabold text-lime-400">{fmtNum(averages[i], 1)}</span>
+              </span>
+            )}
+          </span>
         </div>
       ))}
       <div className="order-2">

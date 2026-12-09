@@ -80,12 +80,23 @@ function usePitchBox(ref, reserve) {
       const avail = el.clientWidth;
       const vh = window.innerHeight;
       const horizontal = avail >= WIDE_FROM;
-      const w = Math.round(
-        horizontal
-          ? Math.min(avail, Math.max(300, vh - (reserve ?? RESERVE_HORIZONTAL)) * RATIO.yatay)
-          : Math.min(avail, MAX_VERTICAL_W, Math.max(280, vh - RESERVE_VERTICAL) / RATIO.dikey),
-      );
-      const h = Math.round(horizontal ? w / RATIO.yatay : w * RATIO.dikey);
+      let w;
+      let h;
+      if (horizontal && reserve && typeof reserve === 'object') {
+        // Ekrana sığdır: sahanın sayfadaki üst kenarından pencerenin altına (alt pay hariç) kalan yükseklik.
+        // Yükseklik azsa saha yayvanlaşır (en çok maxRatio), kartlar fitCardSize ile küçülür.
+        const top = el.getBoundingClientRect().top + window.scrollY;
+        const availH = Math.max(260, vh - top - reserve.bottom);
+        w = Math.round(Math.min(avail, availH * reserve.maxRatio));
+        h = Math.round(Math.min(availH, w / RATIO.yatay));
+      } else {
+        w = Math.round(
+          horizontal
+            ? Math.min(avail, Math.max(300, vh - (reserve ?? RESERVE_HORIZONTAL)) * RATIO.yatay)
+            : Math.min(avail, MAX_VERTICAL_W, Math.max(280, vh - RESERVE_VERTICAL) / RATIO.dikey),
+        );
+        h = Math.round(horizontal ? w / RATIO.yatay : w * RATIO.dikey);
+      }
       setBox((b) => (b.w === w && b.h === h && b.horizontal === horizontal ? b : { w, h, horizontal }));
     };
     measure();
@@ -232,7 +243,8 @@ function Slot({ pos, player, team, size, editable, selected, onTap, order, drawK
 
 /**
  * @param {{ lineup, playersById, editable?, onSwap?(a,b), mvpId?, goals?, drawKey?, reserve? }} props
- *   reserve: yatay sahada pencere yüksekliğinden düşülecek px (pencere içinde başlık/skor daha uzunsa büyüt).
+ *   reserve: yatay sahada pencere yüksekliğinden düşülecek px (pencere içinde başlık/skor daha uzunsa büyüt),
+ *   ya da { bottom, maxRatio }: sahanın üstü ölçülür, altta `bottom` px kalacak şekilde ekrana sığdırılır.
  */
 export function Pitch({ lineup, playersById, editable = false, onSwap, mvpId, goals = {}, statsById, drawKey = 'x', reserve }) {
   const wrapRef = useRef(null);
