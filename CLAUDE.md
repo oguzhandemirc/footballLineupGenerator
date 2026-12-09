@@ -57,6 +57,7 @@ scripts/          dev.js, migrate.js, seed-demo.js
 - **Kura (`src/lib/balance.js`):** ≤22 oyuncuda tüm bölünmeler denenir (kesin en iyi), fazlasında yerel arama. Maliyet: puan farkı + kaleci dağılımı + defans/hücum dağılımı + yıldız dağılımı (std sapma farkı) + "aynı/ayrı takım" kuralı ihlali. En iyiye yakın çözümler arasından seçilir; `avoidKey` ile "Tekrar kar" aynı bölünmeyi vermez.
 - **Sonuç:** gollerin toplamı takım skorunu aşamaz. Sonuç girilince maç `played` olur.
 - **Puanlama:** yalnız o maçta oynayanlar, 7 gün içinde, başkasına 1-10. Kendine puan veremez (sunucu + DB `CHECK`). Arayüz yalnız ortalamayı gösterir. Maçın oyuncusu = en az 2 oy almış en yüksek ortalama.
+- **Maç kuralları (`groups.self_goals`, `peer_rating`, `dynamic_score`; görünümde `settings`):** yalnız kurucu değiştirir (`PATCH /groups/:id`, kurucu olmayan yöneticiye 403); Grup sekmesinde herkes görür. `self_goals`: kadrodaki oyuncu 7 gün içinde yalnız kendi golünü yazar (`PUT /matches/:mid/my-goals`; takım toplamı skoru aşamaz, yönetici yine her şeyi düzeltir). `peer_rating` kapalıysa puanlama 409, `pendingRating` yok, puanlama arayüzü gizli. `dynamic_score` (puanlama açıkken): `players.score` yöneticinin temel puanı; güncel güç okurken `effectiveScore` ile hesaplanır (`server/stats.js`: son 8 maçta ≥2 oy alınanlar, ağırlık min(0.5, 0.1·n)). Görünümde `score` = güncel güç (kura, kart, kadro anlık puanı bunu kullanır), `baseScore` yalnız yöneticiye.
 - **Oyuncu silme = arşivleme:** geçmiş maçlarda adı kalır.
 
 ## Kodlama kuralları

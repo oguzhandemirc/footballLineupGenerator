@@ -131,6 +131,8 @@ export function GroupTab({ group, run, reload }) {
 
       <Schedules group={group} run={run} />
 
+      <MatchRules group={group} run={run} />
+
       <section className="space-y-3">
         <h2 className="font-display text-3xl font-extrabold uppercase leading-none">Üyeler ({group.members.length})</h2>
         <ul className="divide-y divide-ink-700 overflow-hidden rounded-4xl bg-ink-900">
@@ -247,6 +249,61 @@ export function GroupTab({ group, run, reload }) {
         }}
       />
     </div>
+  );
+}
+
+/** Grubun maç kuralları: herkes görür, yalnız kurucu değiştirir. */
+function MatchRules({ group, run }) {
+  const toast = useToast();
+  const s = group.settings ?? { selfGoals: false, peerRating: true, dynamicScore: false };
+  const isOwner = group.me.isOwner;
+  const owner = group.members.find((x) => x.isOwner)?.displayName;
+
+  async function set(key, value, done) {
+    try {
+      await run('PATCH', '', { [key]: value });
+      toast(done);
+    } catch {
+      // hata mesajını run zaten gösterdi
+    }
+  }
+
+  return (
+    <section className="space-y-3">
+      <div>
+        <h2 className="font-display text-3xl font-extrabold uppercase leading-none">Maç kuralları</h2>
+        <p className="mt-1 text-sm text-ink-400">
+          {isOwner
+            ? 'Grubu sen kurdun; bu kuralları yalnız sen değiştirebilirsin.'
+            : `Bu kuralları grubu kuran kişi${owner ? ` (${owner})` : ''} belirler.`}
+        </p>
+      </div>
+      <div className="space-y-2">
+        <Toggle
+          checked={s.selfGoals}
+          readOnly={!isOwner}
+          onChange={(v) => set('selfGoals', v, v ? 'Oyuncular kendi golünü yazabilir' : 'Golleri yalnız yönetici yazar')}
+          label="Herkes kendi golünü yazsın"
+          description="Maçtan sonraki 7 gün içinde oynayan herkes kendi gol sayısını girer; yönetici yine düzeltebilir."
+        />
+        <Toggle
+          checked={s.peerRating}
+          readOnly={!isOwner}
+          onChange={(v) => set('peerRating', v, v ? 'Maç sonrası puanlama açıldı' : 'Maç sonrası puanlama kapandı')}
+          label="Maç sonrası puanlama"
+          description="Oynayanlar maçtan sonraki 7 gün içinde birbirine 1-10 arası puan verir."
+        />
+        <Toggle
+          checked={s.peerRating && s.dynamicScore}
+          readOnly={!isOwner}
+          disabled={!s.peerRating}
+          note={!s.peerRating ? 'Bunun için önce maç sonrası puanlamayı aç.' : null}
+          onChange={(v) => set('dynamicScore', v, v ? 'Güç artık puanlarla güncellenecek' : 'Güç yalnız yöneticinin puanı')}
+          label="Puanlar gücü güncellesin"
+          description="Arkadaş puanları oyuncunun gücünü haftadan haftaya azar azar yükseltir ya da düşürür; kura buna göre kurulur."
+        />
+      </div>
+    </section>
   );
 }
 

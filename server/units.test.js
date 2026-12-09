@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { inviteStatus, parseInviteRequest } from './invites.js';
 import { normalizeInviteCode, newInviteCode, hashPassword, verifyPassword, createRateLimiter } from './security.js';
-import { computeStats, pickMvp } from './stats.js';
+import { computeStats, effectiveScore, pickMvp } from './stats.js';
 import { nextOccurrence, weeklyPartsOf } from './schedules.js';
 import { parsePhoto } from './photos.js';
 import { parseRange } from './http.js';
@@ -81,6 +81,40 @@ describe('istatistik', () => {
     expect(d.streak).toBe(2);
     expect(s.highlights.bestDuo).toMatchObject({ a: 'a', b: 'b', together: 3, wins: 2 });
     expect(s.highlights.topScorer.playerId).toBe('a');
+  });
+});
+
+describe('dinamik güç', () => {
+  const v = (avg, count = 3) => ({ avg, count });
+
+  it('sayılan maç yoksa temel puan döner', () => {
+    expect(effectiveScore(70, [])).toBe(70);
+    expect(effectiveScore(70)).toBe(70);
+    expect(effectiveScore(70, [v(9, 1), v(null, 0), v(2, 1)])).toBe(70); // hepsi 2 oydan az
+  });
+
+  it('ağırlık maç başına 0.1 artar', () => {
+    // n=1, r=9 → 70·0.9 + 90·0.1 = 72
+    expect(effectiveScore(70, [v(9)])).toBe(72);
+    // n=3, r=(9+8+7)/3=8 → 70·0.7 + 80·0.3 = 73
+    expect(effectiveScore(70, [v(9), v(8), v(7)])).toBe(73);
+    // 1 oylu maç sayılmaz: n=1
+    expect(effectiveScore(70, [v(9), v(1, 1)])).toBe(72);
+  });
+
+  it('ağırlık en fazla 0.5 ve yalnız son 8 maç', () => {
+    // 6 maç r=4: w=0.5 → 35 + 20 = 55
+    expect(effectiveScore(70, Array.from({ length: 6 }, () => v(4)))).toBe(55);
+    // 8 maç 10 puan + 9. maç 1 puan: dokuzuncu sayılmaz → 35 + 50 = 85
+    expect(effectiveScore(70, [...Array.from({ length: 8 }, () => v(10)), v(1)])).toBe(85);
+    // son 8'in yalnız 1'i oylu: n=1
+    expect(effectiveScore(60, [v(10), ...Array.from({ length: 7 }, () => v(null, 0)), v(1)])).toBe(64);
+  });
+
+  it('1-99 arasında kalır ve yuvarlar', () => {
+    expect(effectiveScore(99, Array.from({ length: 5 }, () => v(10)))).toBe(99); // 49.5 + 50 = 99.5 → 100 → 99
+    expect(effectiveScore(1, Array.from({ length: 5 }, () => v(1)))).toBe(6); // 0.5 + 5 = 5.5 → 6
+    expect(effectiveScore(50, [v(7.25), v(7.25)])).toBe(Math.round(50 * 0.8 + 72.5 * 0.2));
   });
 });
 

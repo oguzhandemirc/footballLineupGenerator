@@ -20,7 +20,7 @@ import {
   normalizeInviteCode,
   verifyPassword,
 } from './security.js';
-import { computeStats, pickMvp } from './stats.js';
+import { DYNAMIC_WINDOW, computeStats, effectiveScore, pickMvp } from './stats.js';
 import {
   COLOR_IDS,
   RATING_WINDOW_MS,
@@ -40,6 +40,13 @@ import {
 const SESSION_MS = 90 * 24 * 60 * 60 * 1000;
 const MAX_OPEN_MATCHES = 8;
 const MAX_SCHEDULES = 7;
+/** PATCH /groups/:id alanı → groups sütunu. Yalnız kurucu değiştirir. */
+const SETTING_COLUMNS = {
+  selfGoals: 'self_goals',
+  peerRating: 'peer_rating',
+  dynamicScore: 'dynamic_score',
+};
+const GOALS_OVER_SCORE = 'Oyunculara yazılan goller takımın skorundan fazla olamaz.';
 const ms = (d) => (d ? new Date(d).getTime() : null);
 const publicUser = (u) => ({
   id: u.id,
@@ -147,6 +154,47 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     return groupView(pool, ctx.params.id, user.id);
   }
 
+  /** Grubun maç kuralları (kurucu açar/kapatır). */
+  function settingsOf(group) {
+    return {
+      selfGoals: group.self_goals,
+      peerRating: group.peer_rating,
+      dynamicScore: group.dynamic_score,
+    };
+  }
+
+  /**
+   * Oyuncuların güncel gücü: dinamik güç açıksa (puanlama da açıkken) arkadaş puanlarıyla
+   * `effectiveScore`, değilse yöneticinin verdiği `players.score`. Map: id → {base, effective}.
+   */
+  async function scoresOf(db, groupId, group) {
+    const g =
+      group ?? (await db.query(`SELECT peer_rating, dynamic_score FROM groups WHERE id = $1`, [groupId])).rows[0];
+    const { rows: players } = await db.query(`SELECT id, score FROM players WHERE group_id = $1`, [groupId]);
+    const out = new Map(players.map((p) => [p.id, { base: p.score, effective: p.score }]));
+    if (!g?.peer_rating || !g?.dynamic_score) return out;
+    const { rows } = await db.query(
+      `SELECT player_id, avg, count FROM (
+         SELECT l.player_id, r.avg, COALESCE(r.count, 0) AS count,
+                row_number() OVER (PARTITION BY l.player_id ORDER BY mt.played_at DESC) AS n
+           FROM match_lineup l
+           JOIN matches mt ON mt.id = l.match_id AND mt.status = 'played' AND mt.group_id = $1
+           LEFT JOIN (
+             SELECT match_id, ratee_id, avg(score)::float AS avg, count(*)::int AS count
+               FROM match_ratings GROUP BY match_id, ratee_id
+           ) r ON r.match_id = l.match_id AND r.ratee_id = l.player_id
+       ) x WHERE n <= $2 ORDER BY player_id, n`,
+      [groupId, DYNAMIC_WINDOW],
+    );
+    const recent = new Map();
+    for (const r of rows) {
+      if (!recent.has(r.player_id)) recent.set(r.player_id, []);
+      recent.get(r.player_id).push({ avg: r.avg, count: r.count });
+    }
+    for (const [id, s] of out) s.effective = effectiveScore(s.base, recent.get(id) ?? []);
+    return out;
+  }
+
   // ---------- görünümler ----------
 
   async function lineupOf(db, matchId) {
@@ -229,12 +277,15 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const claimedBy = Object.fromEntries(
       members.filter((x) => x.player_id).map((x) => [x.player_id, x.display_name]),
     );
+    // Puan gizliyken güncel güç de hesaplanmaz; üyeye hiçbir puan gitmez.
+    const scores = showScores ? await scoresOf(db, groupId, group) : new Map();
 
     const view = {
       id: group.id,
       name: group.name,
       version: group.version,
       showScores: group.show_scores,
+      settings: settingsOf(group),
       createdAt: ms(group.created_at),
       me: { userId, role: m.role, isAdmin: m.isAdmin, isOwner: m.isOwner, playerId: m.playerId },
       canSeeScores: showScores,
@@ -244,7 +295,8 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
           id: p.id,
           name: p.name,
           role: p.role,
-          score: showScores ? p.score : null,
+          score: showScores ? (scores.get(p.id)?.effective ?? p.score) : null,
+          ...(m.isAdmin ? { baseScore: p.score } : {}),
           photoId: p.photo_id,
           claimedBy: claimedBy[p.id] ?? null,
         })),
@@ -331,7 +383,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       view.lastMatch = matchSummary(last[0], lastRows, ratings);
       const playedInIt = m.playerId && lastRows.some((r) => r.player_id === m.playerId);
       const ratingOpen = Date.now() - ms(last[0].played_at) < RATING_WINDOW_MS;
-      if (playedInIt && ratingOpen) {
+      if (group.peer_rating && playedInIt && ratingOpen) {
         const { rows: given } = await db.query(
           `SELECT count(*)::int AS n FROM match_ratings WHERE match_id = $1 AND rater_id = $2`,
           [last[0].id, m.playerId],
@@ -577,8 +629,15 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
   });
 
   router.patch('/api/groups/:id', async (ctx) => {
-    const { user } = await requireAdmin(ctx);
+    const { user, m } = await requireAdmin(ctx);
+    const rules = Object.entries(SETTING_COLUMNS).filter(([key]) => ctx.body[key] != null);
+    if (rules.length && !m.isOwner) {
+      throw forbidden('Maç kurallarını yalnız grubu kuran kişi değiştirebilir.');
+    }
     return mutate(ctx, user, async (c) => {
+      for (const [key, column] of rules) {
+        await c.query(`UPDATE groups SET ${column} = $1 WHERE id = $2`, [Boolean(ctx.body[key]), ctx.params.id]);
+      }
       if (ctx.body.name != null) {
         const name = text(ctx.body.name, { field: 'Grup adı', max: 40 });
         await c.query(`UPDATE groups SET name = $1 WHERE id = $2`, [name, ctx.params.id]);
@@ -1191,11 +1250,12 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
           WHERE match_id = $1 AND player_id IN ($2, $3)`,
         [match.id, incoming, outgoing, at[outgoing], at[incoming]],
       );
+      const incomingScore = (await scoresOf(c, ctx.params.id)).get(incoming)?.effective ?? null;
       await c.query(
-        `UPDATE match_lineup SET player_id = $2, score_snapshot = (SELECT score FROM players WHERE id = $2)
+        `UPDATE match_lineup SET player_id = $2, score_snapshot = COALESCE($4, (SELECT score FROM players WHERE id = $2))
           WHERE match_id = $1 AND player_id = $3
             AND NOT EXISTS (SELECT 1 FROM match_lineup WHERE match_id = $1 AND player_id = $2)`,
-        [match.id, incoming, outgoing],
+        [match.id, incoming, outgoing, incomingScore],
       );
     });
   });
@@ -1215,10 +1275,12 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         throw badRequest('Kadro iki takımdan oluşmalı.');
       }
       const { rows: players } = await c.query(
-        `SELECT id, score FROM players WHERE group_id = $1 AND archived_at IS NULL`,
+        `SELECT id FROM players WHERE group_id = $1 AND archived_at IS NULL`,
         [ctx.params.id],
       );
-      const scoreOf = Object.fromEntries(players.map((p) => [p.id, p.score]));
+      // Kadrodaki puan, o günkü güncel güç (dinamik güç açıksa arkadaş puanlarıyla).
+      const scores = await scoresOf(c, ctx.params.id);
+      const scoreOf = Object.fromEntries(players.map((p) => [p.id, scores.get(p.id).effective]));
       const seen = new Set();
       const values = [];
       lineup.teams.forEach((team, t) => {
@@ -1282,9 +1344,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         const count = int(n, { field: 'Gol sayısı', min: 0, max: 50 });
         goalSum[inLineup.get(pid)] += count;
       }
-      if (goalSum[0] > scoreA || goalSum[1] > scoreB) {
-        throw badRequest('Oyunculara yazılan goller takımın skorundan fazla olamaz.');
-      }
+      if (goalSum[0] > scoreA || goalSum[1] > scoreB) throw badRequest(GOALS_OVER_SCORE);
       await c.query(`UPDATE match_lineup SET goals = 0 WHERE match_id = $1`, [match.id]);
       for (const [pid, n] of Object.entries(goals)) {
         await c.query(`UPDATE match_lineup SET goals = $3 WHERE match_id = $1 AND player_id = $2`, [
@@ -1298,6 +1358,41 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
                 played_at = COALESCE(played_at, now()) WHERE id = $1`,
         [match.id, scoreA, scoreB],
       );
+    });
+  });
+
+  // Oyuncu kendi golünü yazar (grupta "kendi golünü yaz" açıksa, puanlama süresi içinde).
+  router.put('/api/groups/:id/matches/:mid/my-goals', async (ctx) => {
+    const { user, m } = await requireMember(ctx);
+    if (!m.playerId) throw forbidden('Gol yazmak için gruptaki oyuncu kaydını seçmelisin.');
+    const goals = int(ctx.body.goals, { field: 'Gol sayısı', min: 0, max: 50 });
+    return mutate(ctx, user, async (c) => {
+      const { rows: g } = await c.query(`SELECT self_goals FROM groups WHERE id = $1`, [ctx.params.id]);
+      if (!g[0].self_goals) {
+        throw conflict('Bu grupta golleri yönetici yazıyor. Golün eksikse yöneticiye söyle.');
+      }
+      const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
+      if (match.status !== 'played') throw conflict('Golünü maç oynandıktan sonra yazabilirsin.');
+      if (Date.now() - ms(match.played_at) > RATING_WINDOW_MS) {
+        throw conflict('Bu maçın gol yazma süresi doldu (7 gün). Düzeltme için yöneticiye söyle.');
+      }
+      const rows = await lineupOf(c, match.id);
+      const mine = rows.find((r) => r.player_id === m.playerId);
+      if (!mine) throw forbidden('Yalnız bu maçın kadrosundakiler gol yazabilir.');
+      const teamTotal = rows
+        .filter((r) => r.team === mine.team)
+        .reduce((s, r) => s + (r.player_id === m.playerId ? goals : r.goals), 0);
+      const teamScore = mine.team === 0 ? match.score_a : match.score_b;
+      if (teamTotal > teamScore) {
+        throw badRequest(
+          `${GOALS_OVER_SCORE} Takımın ${teamScore} gol attı, arkadaşların ${teamTotal - goals} gol yazdı.`,
+        );
+      }
+      await c.query(`UPDATE match_lineup SET goals = $3 WHERE match_id = $1 AND player_id = $2`, [
+        match.id,
+        m.playerId,
+        goals,
+      ]);
     });
   });
 
@@ -1340,7 +1435,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         WHERE p.id = ANY($1::uuid[])`,
       [rows.map((r) => r.player_id)],
     );
-    const { rows: group } = await pool.query(`SELECT show_scores FROM groups WHERE id = $1`, [
+    const { rows: group } = await pool.query(`SELECT show_scores, self_goals, peer_rating FROM groups WHERE id = $1`, [
       ctx.params.id,
     ]);
     const showScores = m.isAdmin || group[0].show_scores;
@@ -1354,6 +1449,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       myRatings = Object.fromEntries(mine.map((r) => [r.ratee_id, r.score]));
     }
     const rateUntil = match.played_at ? ms(match.played_at) + RATING_WINDOW_MS : null;
+    const afterMatchOpen = Boolean(played && match.status === 'played' && Date.now() < rateUntil);
     return {
       ...matchSummary(match, rows, ratings),
       capacity: match.capacity,
@@ -1369,7 +1465,10 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       ratings,
       myRatings,
       myPlayerId: m.playerId ?? null,
-      canRate: Boolean(played && match.status === 'played' && Date.now() < rateUntil),
+      peerRating: group[0].peer_rating,
+      canRate: Boolean(group[0].peer_rating && afterMatchOpen),
+      canSetGoals: Boolean(group[0].self_goals && afterMatchOpen),
+      myGoals: played ? (rows.find((r) => r.player_id === m.playerId)?.goals ?? 0) : null,
       rateUntil,
     };
   });
@@ -1380,6 +1479,10 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const entries = Object.entries(ctx.body.ratings ?? {});
     if (!entries.length) throw badRequest('En az bir oyuncuya puan ver.');
     await tx(pool, async (c) => {
+      const { rows: g } = await c.query(`SELECT peer_rating FROM groups WHERE id = $1`, [ctx.params.id]);
+      if (!g[0].peer_rating) {
+        throw conflict('Bu grupta maç sonrası puanlama kapalı. Açılmasını istiyorsan grubu kurana söyle.');
+      }
       const match = await matchInGroup(c, ctx.params.id, ctx.params.mid);
       if (match.status !== 'played') throw conflict('Puanlama maç oynandıktan sonra açılır.');
       if (Date.now() - ms(match.played_at) > RATING_WINDOW_MS) {

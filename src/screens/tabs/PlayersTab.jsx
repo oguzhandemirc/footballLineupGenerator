@@ -222,8 +222,10 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto, invite,
   const [form, setForm] = useState({
     name: player?.name ?? '',
     role: player?.role ?? 'her',
-    score: player?.score ?? 65,
+    // Kaydırıcı yöneticinin verdiği temel puanı düzenler; dinamik güç onun üstüne hesaplanır.
+    score: player?.baseScore ?? player?.score ?? 65,
   });
+  const dynamic = player && player.baseScore != null && player.score != null && player.score !== player.baseScore;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [inviting, setInviting] = useState(false);
@@ -317,7 +319,7 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto, invite,
           </div>
           <div>
             <div className="flex items-baseline justify-between">
-              <span className="label">Puan</span>
+              <span className="label">{dynamic ? 'Temel puan' : 'Puan'}</span>
               <span className="font-display text-3xl font-extrabold leading-none text-lime-400">{form.score}</span>
             </div>
             <input
@@ -327,8 +329,13 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto, invite,
               value={form.score}
               onChange={(e) => setForm({ ...form, score: Number(e.target.value) })}
               className="w-full accent-lime-400"
-              aria-label="Puan"
+              aria-label={dynamic ? 'Temel puan' : 'Puan'}
             />
+            {dynamic && (
+              <p className="mt-1 text-sm font-medium text-ink-200">
+                Maç puanlarıyla güncel güç: <span className="text-lime-400">{player.score}</span> (temel {player.baseScore})
+              </p>
+            )}
             <p className="mt-1 text-xs text-ink-400">
               Puanı yalnız yöneticiler görür. Maç sonrası oyuncuların birbirine verdiği puanlar Tablo sekmesinde.
             </p>

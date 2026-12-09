@@ -24,6 +24,32 @@ export function pickMvp(ratings, goals = {}) {
   return best?.pid ?? null;
 }
 
+/** Dinamik güçte bakılan son oynanan maç sayısı ve sayılan maç için gereken en az oy. */
+export const DYNAMIC_WINDOW = 8;
+export const DYNAMIC_MIN_VOTES = 2;
+
+/**
+ * Arkadaş puanlarıyla oynayan güç. `base` yöneticinin verdiği puan (1-99).
+ * `recent`: oyuncunun oynadığı maçlar, en yeniden eskiye, her biri o maçta aldığı
+ * puanların ortalaması ve oy sayısı ({avg, count}; oy yoksa avg null olabilir).
+ * Son DYNAMIC_WINDOW maçtan en az DYNAMIC_MIN_VOTES oy alınanlar sayılır (n tane),
+ * r = ortalamaların ortalaması (1-10), w = min(0.5, 0.1·n),
+ * sonuç = round(base·(1−w) + r·10·w), 1-99 arasında. n = 0 ise base döner.
+ * @param {number} base
+ * @param {Array<{avg:number|null,count:number}>} recent
+ */
+export function effectiveScore(base, recent = []) {
+  const counted = recent
+    .slice(0, DYNAMIC_WINDOW)
+    .filter((x) => x && x.count >= DYNAMIC_MIN_VOTES && Number.isFinite(x.avg));
+  const n = counted.length;
+  if (!n) return base;
+  const r = counted.reduce((s, x) => s + x.avg, 0) / n;
+  const w = Math.min(0.5, 0.1 * n);
+  const value = Math.round(base * (1 - w) + r * 10 * w);
+  return Math.min(99, Math.max(1, value));
+}
+
 export function resultFor(team, scoreA, scoreB) {
   if (scoreA === scoreB) return 'B';
   const won = team === 0 ? scoreA > scoreB : scoreB > scoreA;

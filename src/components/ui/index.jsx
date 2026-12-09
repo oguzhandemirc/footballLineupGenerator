@@ -331,29 +331,57 @@ export function Field({ label, hint, error, children }) {
   );
 }
 
-export function Toggle({ checked, onChange, label, description }) {
+/**
+ * Açma/kapama satırı (lime hat, `role="switch"`). `readOnly`: yetkisi olmayana yalnız
+ * durumu gösterir. `disabled`: şimdilik değiştirilemez; nedenini `note` söyler.
+ */
+export function Toggle({ checked, onChange, label, description, disabled = false, readOnly = false, note }) {
+  const text = (
+    <span className="min-w-0">
+      <span className="block font-medium">{label}</span>
+      {description && <span className="mt-0.5 block text-sm text-ink-400">{description}</span>}
+      {note && <span className="mt-1 block text-xs font-medium text-ink-300">{note}</span>}
+    </span>
+  );
+  if (readOnly) {
+    return (
+      <div className="flex w-full items-center justify-between gap-4 rounded-3xl bg-ink-800 px-5 py-4">
+        {text}
+        <span
+          className={cx(
+            'shrink-0 rounded-full px-3 py-1 text-xs font-semibold',
+            checked ? 'bg-lime-400 text-ink-950' : 'bg-ink-600 text-ink-200',
+          )}
+        >
+          {checked ? 'Açık' : 'Kapalı'}
+        </span>
+      </div>
+    );
+  }
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="flex w-full items-center justify-between gap-4 rounded-3xl bg-ink-800 px-5 py-4 text-left"
+      className={cx(
+        'flex w-full items-center justify-between gap-4 rounded-3xl bg-ink-800 px-5 py-4 text-left',
+        disabled && 'cursor-not-allowed opacity-50',
+      )}
     >
-      <span>
-        <span className="block font-medium">{label}</span>
-        {description && <span className="mt-0.5 block text-sm text-ink-400">{description}</span>}
-      </span>
+      {text}
       <span
+        aria-hidden
         className={cx(
           'relative h-7 w-12 shrink-0 rounded-full transition-colors',
           checked ? 'bg-lime-400' : 'bg-ink-600',
         )}
       >
         <motion.span
-          className="absolute top-1 h-5 w-5 rounded-full bg-ink-950"
-          animate={{ left: checked ? 26 : 4 }}
-          transition={{ type: 'spring', stiffness: 600, damping: 35 }}
+          className={cx('absolute top-1 h-5 w-5 rounded-full', checked ? 'bg-ink-950' : 'bg-ink-300')}
+          animate={{ left: checked ? 24 : 4 }}
+          transition={{ type: 'spring', stiffness: 600, damping: 36 }}
         />
       </span>
     </button>

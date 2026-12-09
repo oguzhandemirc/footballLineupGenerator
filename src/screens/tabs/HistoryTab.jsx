@@ -6,6 +6,7 @@ import { ScoreHero } from '../../components/match';
 import { Pitch } from '../../components/Pitch';
 import { Button, Empty, Icon, Segmented, Sheet, Spinner, TeamBadge, useToast } from '../../components/ui';
 import { fmtDateShort, fmtDay, fmtRemaining, fmtWeekday } from '../../lib/format';
+import { Stepper } from './MatchTab';
 
 export function HistoryTab({ group, openMatch }) {
   const [state, setState] = useState({ loading: true, matches: [], hasMore: false });
@@ -148,6 +149,8 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
       .map(([pid, r]) => ({ pid, ...r }))
       .sort((a, b) => b.avg - a.avg || b.count - a.count);
   }, [m]);
+  // Puanlama kapalıysa (ya da sonradan kapatıldıysa) yalnız kadro sekmesi.
+  const shown = m?.peerRating === false ? 'saha' : tab;
 
   return (
     <Sheet open={Boolean(matchId)} onClose={onClose} kicker={m ? fmtDateShort(m.playedAt ?? m.startsAt) : 'Maç'} title="Maç özeti" wide>
@@ -171,17 +174,22 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
             )}
           </ScoreHero>
 
-          <Segmented
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: 'saha', label: 'Kadro' },
-              { value: 'puanlar', label: 'Puanlar' },
-              ...(m.canRate ? [{ value: 'puanla', label: 'Puanla' }] : []),
-            ]}
-          />
+          {m.canSetGoals && <MyGoals key={`${m.id}-${m.myGoals}`} m={m} run={run} />}
 
-          {tab === 'saha' && (
+          {/* Puanlama kapalı grupta yalnız kadro görünür. */}
+          {m.peerRating !== false && (
+            <Segmented
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'saha', label: 'Kadro' },
+                { value: 'puanlar', label: 'Puanlar' },
+                ...(m.canRate ? [{ value: 'puanla', label: 'Puanla' }] : []),
+              ]}
+            />
+          )}
+
+          {shown === 'saha' && (
             <Pitch
               lineup={m.lineup}
               playersById={playersById}
@@ -192,7 +200,7 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
             />
           )}
 
-          {tab === 'puanlar' &&
+          {shown === 'puanlar' &&
             (ranking.length === 0 ? (
               <p className="rounded-3xl bg-ink-800 p-4 text-sm text-ink-300">
                 Henüz kimse puan vermedi. Oynayanlar maçtan sonraki 7 gün içinde birbirini puanlayabilir.
@@ -217,7 +225,7 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
               </ol>
             ))}
 
-          {tab === 'puanla' && m.canRate && (
+          {shown === 'puanla' && m.canRate && (
             <div className="space-y-4">
               <p className="text-sm text-ink-300">
                 Bu maçta oynayan herkese 1 ile 10 arasında puan ver. Kendine puan veremezsin; verdiğin puanları kimse
@@ -276,5 +284,48 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
         </div>
       )}
     </Sheet>
+  );
+}
+
+/** "Kaç gol attın?": grupta kendi golünü yazma açıksa, maçta oynayan kendi golünü girer. */
+function MyGoals({ m, run }) {
+  const toast = useToast();
+  const [value, setValue] = useState(m.myGoals ?? 0);
+  const [busy, setBusy] = useState(false);
+  const myTeam = m.lineup.teams.findIndex((t) => Object.values(t.slots).some((ids) => ids.includes(m.myPlayerId)));
+  const teamScore = myTeam === 1 ? m.scoreB : m.scoreA;
+  const teamIds = new Set(myTeam >= 0 ? Object.values(m.lineup.teams[myTeam].slots).flat() : []);
+  const others = Object.entries(m.goals ?? {})
+    .filter(([pid]) => pid !== m.myPlayerId && teamIds.has(pid))
+    .reduce((s, [, n]) => s + n, 0);
+  const max = Math.max(0, teamScore - others);
+
+  async function save() {
+    setBusy(true);
+    try {
+      await run('PUT', `/matches/${m.id}/my-goals`, { goals: value });
+      toast(value ? `${value} golün kaydedildi` : 'Gol yok olarak kaydedildi');
+    } catch {
+      // hata mesajını run zaten gösterdi
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-3xl bg-ink-800 p-4">
+      <div>
+        <p className="font-display text-2xl font-extrabold uppercase leading-none">Kaç gol attın?</p>
+        <p className="mt-1 text-xs text-ink-400">
+          Takımın {teamScore} gol attı{others ? `, arkadaşların ${others} gol yazdı` : ''}.
+          {max === 0 && !value ? ' Takımın gollerinin hepsi yazılmış; yanlışsa yöneticiye söyle.' : ''} Süre:{' '}
+          {fmtRemaining(m.rateUntil)}.
+        </p>
+      </div>
+      <Stepper value={value} min={0} max={Math.max(max, value)} onChange={setValue} suffix="gol" />
+      <Button className="w-full" icon="ball" loading={busy} disabled={value === (m.myGoals ?? 0)} onClick={save}>
+        Golümü kaydet
+      </Button>
+    </div>
   );
 }

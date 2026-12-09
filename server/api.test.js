@@ -534,3 +534,173 @@ describe('grup, davet, maç, puanlama', () => {
     expect((await api('GET', `/api/groups/${groupId}`, { token: memberToken })).status).toBe(404);
   });
 });
+
+describe('maç kuralları (kurucu ayarları)', () => {
+  let owner;
+  let helper; // yönetici ama kurucu değil
+  let member;
+  let bench; // grupta ama kadroda değil
+  let gid;
+  let pid; // ad → oyuncu kimliği
+  let matchId;
+
+  const patch = (token, body) => api('PATCH', `/api/groups/${gid}`, { token, body });
+  const view = async (token) => (await api('GET', `/api/groups/${gid}`, { token })).data;
+  const myGoals = (token, goals) =>
+    api('PUT', `/api/groups/${gid}/matches/${matchId}/my-goals`, { token, body: { goals } });
+
+  beforeAll(async () => {
+    owner = await register('sahip');
+    helper = await register('yardimci');
+    member = await register('uye');
+    bench = await register('yedek');
+    gid = (await api('POST', '/api/groups', { token: owner, body: { name: 'Kural Maçı', score: 70 } })).data.id;
+    const inv = (await api('POST', `/api/groups/${gid}/invites`, { token: owner, body: { ttlMinutes: 60 } })).data;
+    for (const t of [helper, member, bench]) {
+      await api('POST', `/api/invites/${inv.code}/join`, { token: t, body: { role: 'her' } });
+    }
+    let v = await view(owner);
+    const helperUid = v.members.find((x) => x.displayName === 'yardimci').userId;
+    await api('PATCH', `/api/groups/${gid}/members/${helperUid}`, { token: owner, body: { role: 'admin' } });
+    v = (await api('POST', `/api/groups/${gid}/players`, { token: owner, body: { name: 'Ahmet', score: 50, role: 'her' } }))
+      .data;
+    pid = Object.fromEntries(
+      v.players.map((p) => [v.members.find((x) => x.playerId === p.id)?.displayName ?? p.name, p.id]),
+    );
+  });
+
+  it('varsayılanlar herkese görünür; yalnız kurucu değiştirir', async () => {
+    expect((await view(member)).settings).toEqual({ selfGoals: false, peerRating: true, dynamicScore: false });
+
+    const byHelper = await patch(helper, { selfGoals: true });
+    expect(byHelper.status).toBe(403);
+    expect(byHelper.data.error).toMatch(/kuran kişi/);
+    expect((await patch(member, { peerRating: false })).status).toBe(403);
+    // Yönetici kural dışı ayarları değiştirmeye devam eder.
+    expect((await patch(helper, { name: 'Kural Maçı 2' })).status).toBe(200);
+
+    const ok = await patch(owner, { selfGoals: true, dynamicScore: true });
+    expect(ok.status).toBe(200);
+    expect(ok.data.settings).toEqual({ selfGoals: true, peerRating: true, dynamicScore: true });
+    expect((await view(member)).settings.selfGoals).toBe(true);
+    await patch(owner, { selfGoals: false, dynamicScore: false });
+  });
+
+  it('kendi golünü yazma: kural açıkken, yalnız kadrodaki, takım skoru aşılmadan', async () => {
+    const created = await api('POST', `/api/groups/${gid}/matches`, { token: owner, body: {} });
+    matchId = created.data.matches[0].id;
+    const lineup = {
+      teams: [
+        { name: 'A', color: 'mavi', slots: { gk: [pid.sahip], def: [pid.uye], att: [] } },
+        { name: 'B', color: 'sari', slots: { gk: [pid.yardimci], def: [pid.Ahmet], att: [] } },
+      ],
+      meta: {},
+    };
+    expect((await api('PUT', `/api/groups/${gid}/matches/${matchId}/lineup`, { token: owner, body: { lineup } })).status).toBe(
+      200,
+    );
+    await patch(owner, { selfGoals: true });
+    expect((await myGoals(member, 1)).status).toBe(409); // maç henüz oynanmadı
+    await patch(owner, { selfGoals: false });
+
+    await api('POST', `/api/groups/${gid}/matches/${matchId}/result`, {
+      token: owner,
+      body: { scoreA: 2, scoreB: 1, goals: { [pid.sahip]: 1 } },
+    });
+
+    const off = await myGoals(member, 1);
+    expect(off.status).toBe(409);
+    expect(off.data.error).toMatch(/yönetici/);
+    let detail = (await api('GET', `/api/groups/${gid}/matches/${matchId}`, { token: member })).data;
+    expect(detail.canSetGoals).toBe(false);
+
+    await patch(owner, { selfGoals: true });
+    detail = (await api('GET', `/api/groups/${gid}/matches/${matchId}`, { token: member })).data;
+    expect(detail.canSetGoals).toBe(true);
+    expect(detail.myGoals).toBe(0);
+
+    expect((await myGoals(member, 1)).status).toBe(200); // 1 + 1 = 2 ≤ 2
+    const over = await myGoals(member, 2); // 1 + 2 > 2
+    expect(over.status).toBe(400);
+    expect(over.data.error).toMatch(/skorundan fazla/);
+    expect((await myGoals(bench, 1)).status).toBe(403); // kadroda değil
+    expect((await myGoals(member, -1)).status).toBe(400);
+
+    detail = (await api('GET', `/api/groups/${gid}/matches/${matchId}`, { token: member })).data;
+    expect(detail.goals).toEqual({ [pid.sahip]: 1, [pid.uye]: 1 });
+
+    // Yönetici her şeyi düzeltmeye devam eder.
+    const fix = await api('POST', `/api/groups/${gid}/matches/${matchId}/result`, {
+      token: helper,
+      body: { scoreA: 2, scoreB: 1, goals: { [pid.uye]: 2, [pid.Ahmet]: 1 } },
+    });
+    expect(fix.status).toBe(200);
+    detail = (await api('GET', `/api/groups/${gid}/matches/${matchId}`, { token: member })).data;
+    expect(detail.myGoals).toBe(2);
+  });
+
+  it('puanlama kapalıyken puan verilemez ve bekleyen puanlama çıkmaz', async () => {
+    expect((await view(member)).pendingRating).toBeTruthy();
+    await patch(owner, { peerRating: false });
+    expect((await view(member)).pendingRating).toBeNull();
+    const r = await api('PUT', `/api/groups/${gid}/matches/${matchId}/ratings`, {
+      token: member,
+      body: { ratings: { [pid.Ahmet]: 8 } },
+    });
+    expect(r.status).toBe(409);
+    expect(r.data.error).toMatch(/puanlama kapalı/);
+    const detail = (await api('GET', `/api/groups/${gid}/matches/${matchId}`, { token: member })).data;
+    expect(detail.canRate).toBe(false);
+    await patch(owner, { peerRating: true });
+  });
+
+  it('dinamik güç: arkadaş puanları görünümdeki gücü değiştirir, temel puan yöneticide', async () => {
+    const ahmet = (v) => v.players.find((p) => p.id === pid.Ahmet);
+    for (const t of [owner, helper, member]) {
+      const r = await api('PUT', `/api/groups/${gid}/matches/${matchId}/ratings`, {
+        token: t,
+        body: { ratings: { [pid.Ahmet]: 10 } },
+      });
+      expect(r.status).toBe(200);
+    }
+    // Kapalıyken temel puan.
+    expect(ahmet(await view(owner))).toMatchObject({ score: 50, baseScore: 50 });
+
+    await patch(owner, { dynamicScore: true });
+    // n=1 (3 oy, ort. 10): 50·0.9 + 100·0.1 = 55
+    expect(ahmet(await view(owner))).toMatchObject({ score: 55, baseScore: 50 });
+    expect(ahmet(await view(helper))).toMatchObject({ score: 55, baseScore: 50 });
+    // 1 oy alan sayılmaz: uye yalnız sahipten oy alsın.
+    await api('PUT', `/api/groups/${gid}/matches/${matchId}/ratings`, { token: owner, body: { ratings: { [pid.uye]: 1 } } });
+    expect((await view(owner)).players.find((p) => p.id === pid.uye).score).toBe(60);
+
+    // Puan gizliyken üyeye ne güç ne temel puan gider.
+    const mv = ahmet(await view(member));
+    expect(mv.score).toBeNull();
+    expect(mv).not.toHaveProperty('baseScore');
+    await patch(owner, { showScores: true });
+    const shown = ahmet(await view(member));
+    expect(shown.score).toBe(55);
+    expect(shown).not.toHaveProperty('baseScore');
+    await patch(owner, { showScores: false });
+
+    // Puanlama kapanınca dinamik güç de devre dışı.
+    await patch(owner, { peerRating: false });
+    expect(ahmet(await view(owner)).score).toBe(50);
+    await patch(owner, { peerRating: true });
+
+    // Kadro, kurulduğu günkü güncel gücü saklar.
+    const next = await api('POST', `/api/groups/${gid}/matches`, { token: owner, body: {} });
+    const nid = next.data.matches[0].id;
+    const lineup = {
+      teams: [
+        { name: 'A', color: 'mavi', slots: { gk: [pid.sahip], def: [], att: [] } },
+        { name: 'B', color: 'sari', slots: { gk: [pid.Ahmet], def: [], att: [] } },
+      ],
+      meta: {},
+    };
+    await api('PUT', `/api/groups/${gid}/matches/${nid}/lineup`, { token: owner, body: { lineup } });
+    const d = (await api('GET', `/api/groups/${gid}/matches/${nid}`, { token: owner })).data;
+    expect(d.players.find((p) => p.id === pid.Ahmet).score).toBe(55);
+  });
+});
