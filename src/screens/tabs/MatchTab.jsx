@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { DrawOverlay, EmptyGoal } from '../../components/art';
 import { MatchTicket, ScoreHero, TeamCompare } from '../../components/match';
 import { DateTimeField } from '../../components/DateTimePicker';
@@ -23,7 +24,7 @@ function defaultMatch(matches) {
 }
 
 export function MatchTab(props) {
-  const { group, run } = props;
+  const { group, run, headerSlot } = props;
   const toast = useToast();
   const [selectedId, setSelectedId] = useState(null);
   const [newOpen, setNewOpen] = useState(false);
@@ -40,15 +41,20 @@ export function MatchTab(props) {
 
   return (
     <>
-      {matches.length > 0 && (matches.length > 1 || group.me.isAdmin) && (
-        <MatchSwitcher
-          matches={matches}
-          activeId={match?.id}
-          onSelect={setSelectedId}
-          onAdd={group.me.isAdmin ? () => setNewOpen(true) : undefined}
-          schedules={group.schedules ?? []}
-        />
-      )}
+      {matches.length > 0 &&
+        (matches.length > 1 || group.me.isAdmin) &&
+        // Seçici grup başlığıyla aynı satırda durur (GroupScreen yuvası); yuva yoksa sayfanın üstünde.
+        portalOr(
+          headerSlot,
+          <MatchSwitcher
+            matches={matches}
+            activeId={match?.id}
+            onSelect={setSelectedId}
+            onAdd={group.me.isAdmin ? () => setNewOpen(true) : undefined}
+            schedules={group.schedules ?? []}
+            inHeader={Boolean(headerSlot)}
+          />,
+        )}
       {match ? (
         <MatchView key={match.id} {...props} match={match} />
       ) : (
@@ -59,56 +65,86 @@ export function MatchTab(props) {
   );
 }
 
-function MatchSwitcher({ matches, activeId, onSelect, onAdd, schedules }) {
+const portalOr = (target, node) => (target ? createPortal(node, target) : node);
+
+function MatchSwitcher({ matches, activeId, onSelect, onAdd, schedules, inHeader }) {
   const scheduled = new Set(schedules.map((s) => s.id));
+  const stripRef = useRef(null);
+  // Seçili maç şeridin dışında kaldıysa (dar ekran) görünür yere kaydır; sayfayı dikey kaydırmadan.
+  useEffect(() => {
+    const strip = stripRef.current;
+    const pill = strip?.querySelector('[aria-selected="true"]');
+    if (!pill) return;
+    const left = pill.offsetLeft; // şerit 'relative': ölçü kaydırılan içeriğe göre
+    const right = left + pill.offsetWidth;
+    if (left < strip.scrollLeft || right > strip.scrollLeft + strip.clientWidth - 20) {
+      strip.scrollTo({ left: Math.max(0, left - 8), behavior: 'smooth' });
+    }
+  }, [activeId]);
+  // Başlıkta: dar ekranda yatay kayan şerit, sağ kenarı yumuşak geçişli (devamı olduğu sezilsin); geniş ekranda sağa yaslı.
+  const outer = inHeader
+    ? 'no-scrollbar relative overflow-x-auto [mask-image:linear-gradient(to_right,#000_calc(100%_-_20px),transparent)] lg:[mask-image:none]'
+    : 'no-scrollbar -mx-4 mb-6 overflow-x-auto px-4 pb-1';
   return (
-    <div className="no-scrollbar -mx-4 mb-6 flex gap-2 overflow-x-auto px-4 pb-1" role="tablist" aria-label="Açık maçlar">
-      {matches.map((m) => {
-        const on = m.id === activeId;
-        const going = m.attendance.filter((a) => a.going).length;
-        return (
-          <button
-            key={m.id}
-            type="button"
-            role="tab"
-            aria-selected={on}
-            onClick={() => onSelect(m.id)}
-            className={`relative flex shrink-0 items-center gap-2 rounded-full py-2 pl-3 pr-4 text-left transition-colors ${
-              on ? 'text-ink-950' : 'bg-ink-900 text-ink-200 hover:bg-ink-800'
-            }`}
-          >
-            {on && (
-              <motion.span
-                layoutId="match-pill"
-                className="absolute inset-0 rounded-full bg-lime-400"
-                transition={{ type: 'spring', stiffness: 500, damping: 36 }}
-              />
-            )}
-            <span className="relative">
-              <Icon name={m.scheduleId && scheduled.has(m.scheduleId) ? 'repeat' : 'calendar'} size={16} />
-            </span>
-            <span className="relative leading-tight">
-              <span className="block text-sm font-semibold">{m.startsAt ? fmtKickoff(m.startsAt) : 'Zamanı belirsiz'}</span>
-              <span className={`block text-xs ${on ? 'text-ink-800' : 'text-ink-400'}`}>
-                {isPast(m) ? 'Sonuç bekliyor' : `${Math.min(going, m.capacity)}/${m.capacity} kadroda`}
+    <div ref={stripRef} className={outer}>
+      <div
+        className={`flex gap-2 ${inHeader ? 'w-max min-w-full pr-5 lg:justify-end lg:pr-0' : ''}`}
+        role="tablist"
+        aria-label="Açık maçlar"
+      >
+        {matches.map((m) => {
+          const on = m.id === activeId;
+          const going = m.attendance.filter((a) => a.going).length;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              onClick={() => onSelect(m.id)}
+              className={`relative flex shrink-0 items-center gap-2 rounded-full py-2 pl-3 pr-4 text-left transition-colors ${
+                on ? 'text-ink-950' : 'bg-ink-900 text-ink-200 hover:bg-ink-800'
+              }`}
+            >
+              {on && (
+                <motion.span
+                  layoutId="match-pill"
+                  className="absolute inset-0 rounded-full bg-lime-400"
+                  transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                />
+              )}
+              <span className="relative">
+                <Icon name={m.scheduleId && scheduled.has(m.scheduleId) ? 'repeat' : 'calendar'} size={16} />
               </span>
-            </span>
+              <span className="relative leading-tight">
+                <span className="block text-sm font-semibold">{m.startsAt ? fmtKickoff(m.startsAt) : 'Zamanı belirsiz'}</span>
+                <span className={`block text-xs ${on ? 'text-ink-800' : 'text-ink-400'}`}>
+                  {isPast(m) ? 'Sonuç bekliyor' : `${Math.min(going, m.capacity)}/${m.capacity} kadroda`}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+        {onAdd && (
+          <button
+            type="button"
+            onClick={onAdd}
+            className="flex shrink-0 items-center gap-2 rounded-full border border-dashed border-ink-600 px-4 text-sm font-semibold text-ink-300 hover:border-lime-400 hover:text-lime-400"
+          >
+            <Icon name="plus" size={16} />
+            Maç ekle
           </button>
-        );
-      })}
-      {onAdd && (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="flex shrink-0 items-center gap-2 rounded-full border border-dashed border-ink-600 px-4 text-sm font-semibold text-ink-300 hover:border-lime-400 hover:text-lime-400"
-        >
-          <Icon name="plus" size={16} />
-          Maç ekle
-        </button>
-      )}
+        )}
+      </div>
     </div>
   );
 }
+
+const VIEW_OPTIONS = [
+  { value: 'saha', label: 'Saha' },
+  { value: 'liste', label: 'Liste' },
+  { value: 'denge', label: 'Denge' },
+];
 
 function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
   const toast = useToast();
@@ -301,7 +337,9 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
             <h2 className="display-lg">Kadro</h2>
           </div>
           {lineup && (
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2">
+              {/* Geniş ekranda görünüm seçici başlık satırında: saha ekrana sığsın diye dikey yer kazanılır. */}
+              <Segmented value={view} onChange={setView} options={VIEW_OPTIONS} className="mr-1 hidden w-72 lg:flex" />
               {me.isAdmin && (
                 <IconButton icon="undo" label="Geri al" onClick={undo} disabled={!history.length} />
               )}
@@ -328,15 +366,7 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
         ) : (
           <>
             <TeamsHeader match={match} isAdmin={me.isAdmin} onEdit={() => setSheet('teams')} />
-            <Segmented
-              value={view}
-              onChange={setView}
-              options={[
-                { value: 'saha', label: 'Saha' },
-                { value: 'liste', label: 'Liste' },
-                { value: 'denge', label: 'Denge' },
-              ]}
-            />
+            <Segmented value={view} onChange={setView} options={VIEW_OPTIONS} className="lg:hidden" />
             {view === 'saha' && (
               <>
                 <Pitch
@@ -466,8 +496,13 @@ function RatingBanner({ pending, onOpen }) {
   );
 }
 
+// "Gelmiyor" ve "Cevap yok" listeleri bundan uzunsa ilk birkaç ad + "+N kişi" gösterilir.
+const COLLAPSE_AT = 8;
+const COLLAPSED_SHOW = 6;
+
 function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet }) {
   const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState({});
   const fill = Math.min(1, att.squad.length / capacity);
   const groups = [
     { key: 'squad', label: 'Kadroda', ids: att.squad, tone: 'bg-lime-400 text-ink-950' },
@@ -495,30 +530,44 @@ function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet }) {
       <div className="mt-4 space-y-3">
         {groups
           .filter((g) => g.ids.length)
-          .map((g) => (
-            <div key={g.key}>
-              <p className="mb-1.5 text-xs font-semibold text-ink-400">
-                {g.label} ({g.ids.length})
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                <AnimatePresence>
-                  {g.ids.map((id, i) => (
-                    <motion.span
-                      layout
-                      key={id}
-                      initial={{ scale: 0.6, opacity: 0 }}
-                      animate={{ scale: 1, opacity: 1 }}
-                      exit={{ scale: 0.6, opacity: 0 }}
-                      className={`rounded-full px-3 py-1.5 text-sm font-medium ${g.tone}`}
+          .map((g) => {
+            const collapsible = (g.key === 'not' || g.key === 'silent') && g.ids.length > COLLAPSE_AT;
+            const shown = collapsible && !expanded[g.key] ? g.ids.slice(0, COLLAPSED_SHOW) : g.ids;
+            return (
+              <div key={g.key}>
+                <p className="mb-1.5 text-xs font-semibold text-ink-400">
+                  {g.label} ({g.ids.length})
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <AnimatePresence>
+                    {shown.map((id, i) => (
+                      <motion.span
+                        layout
+                        key={id}
+                        initial={{ scale: 0.6, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        exit={{ scale: 0.6, opacity: 0 }}
+                        className={`rounded-full px-3 py-1.5 text-sm font-medium ${g.tone}`}
+                      >
+                        {g.key === 'squad' || g.key === 'bench' ? `${i + 1}. ` : ''}
+                        {playersById[id]?.name ?? '?'}
+                      </motion.span>
+                    ))}
+                  </AnimatePresence>
+                  {collapsible && (
+                    <button
+                      type="button"
+                      aria-expanded={Boolean(expanded[g.key])}
+                      onClick={() => setExpanded((e) => ({ ...e, [g.key]: !e[g.key] }))}
+                      className="rounded-full border border-dashed border-ink-600 px-3 py-1.5 text-sm font-medium text-ink-300 hover:border-lime-400 hover:text-lime-400"
                     >
-                      {g.key === 'squad' || g.key === 'bench' ? `${i + 1}. ` : ''}
-                      {playersById[id]?.name ?? '?'}
-                    </motion.span>
-                  ))}
-                </AnimatePresence>
+                      {expanded[g.key] ? 'Daralt' : `+${g.ids.length - COLLAPSED_SHOW} kişi daha`}
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
       </div>
       {isAdmin && (
         <>
@@ -548,7 +597,7 @@ function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet }) {
                             key={l}
                             type="button"
                             onClick={() => onSet(p.id, v)}
-                            className={`h-9 rounded-full px-3 text-xs font-semibold ${
+                            className={`h-10 rounded-full px-3 text-xs font-semibold ${
                               state === v ? (v === true ? 'bg-lime-400 text-ink-950' : 'bg-paper text-ink-950') : 'bg-ink-800 text-ink-300'
                             }`}
                           >
@@ -578,7 +627,7 @@ function TeamsHeader({ match, isAdmin, onEdit }) {
       ))}
       <div className="order-2">
         {isAdmin ? (
-          <IconButton icon="edit" label="Takım adlarını ve renklerini değiştir" size={38} onClick={onEdit} />
+          <IconButton icon="edit" label="Takım adlarını ve renklerini değiştir" size={40} onClick={onEdit} />
         ) : (
           <span className="font-display text-lg font-extrabold text-ink-400">VS</span>
         )}
@@ -827,7 +876,7 @@ function TeamsSheet({ open, onClose, teams, onSubmit }) {
                   aria-pressed={t.color === c.id}
                   disabled={d[1 - i].color === c.id}
                   onClick={() => set(i, { color: c.id })}
-                  className={`h-9 w-9 rounded-full border-2 transition-transform disabled:opacity-20 ${
+                  className={`h-10 w-10 rounded-full border-2 transition-transform disabled:opacity-20 ${
                     t.color === c.id ? 'scale-110 border-lime-400' : 'border-ink-600'
                   }`}
                   style={{ background: c.hex }}
@@ -893,13 +942,13 @@ function ResultSheet({ open, onClose, match, playersById, onSubmit }) {
               {match.teams[t].name}: {goalSum(t)}/{score[t]} gol yazıldı
             </p>
             {teamOf(t).map((id) => (
-              <div key={id} className="flex items-center justify-between py-1">
+              <div key={id} className="flex items-center justify-between py-0.5">
                 <span className="truncate text-sm font-medium">{playersById[id]?.name}</span>
                 <span className="flex items-center gap-2">
                   <button
                     type="button"
                     aria-label="Gol azalt"
-                    className="grid h-8 w-8 place-items-center rounded-full bg-ink-700"
+                    className="grid h-10 w-10 place-items-center rounded-full bg-ink-700"
                     onClick={() => setGoals((g) => ({ ...g, [id]: Math.max(0, (g[id] ?? 0) - 1) }))}
                   >
                     <Icon name="minus" size={14} />
@@ -909,7 +958,7 @@ function ResultSheet({ open, onClose, match, playersById, onSubmit }) {
                     type="button"
                     aria-label="Gol ekle"
                     disabled={goalSum(t) >= score[t]}
-                    className="grid h-8 w-8 place-items-center rounded-full bg-lime-400 text-ink-950 disabled:opacity-30"
+                    className="grid h-10 w-10 place-items-center rounded-full bg-lime-400 text-ink-950 disabled:opacity-30"
                     onClick={() => setGoals((g) => ({ ...g, [id]: (g[id] ?? 0) + 1 }))}
                   >
                     <Icon name="plus" size={14} />

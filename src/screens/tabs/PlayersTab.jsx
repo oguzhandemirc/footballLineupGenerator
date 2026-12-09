@@ -141,7 +141,7 @@ export function PlayersTab({ group, run }) {
                   <IconButton
                     icon="trash"
                     label="Kuralı sil"
-                    size={36}
+                    size={40}
                     onClick={async () => {
                       await run('DELETE', `/rules/${r.id}`);
                       toast('Kural silindi');

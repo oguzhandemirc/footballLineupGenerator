@@ -182,7 +182,14 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
           />
 
           {tab === 'saha' && (
-            <Pitch lineup={m.lineup} playersById={playersById} mvpId={m.mvp} goals={m.goals} drawKey={`detail-${m.id}`} />
+            <Pitch
+              lineup={m.lineup}
+              playersById={playersById}
+              mvpId={m.mvp}
+              goals={m.goals}
+              drawKey={`detail-${m.id}`}
+              reserve={520}
+            />
           )}
 
           {tab === 'puanlar' &&

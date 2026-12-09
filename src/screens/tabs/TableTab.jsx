@@ -9,8 +9,8 @@ import { fmtNum } from '../../lib/format';
 const SORTS = {
   puan: { label: 'Puan', key: (r) => [r.points, r.winRate, r.goals] },
   gol: { label: 'Gol', key: (r) => [r.goals, r.points] },
-  mvp: { label: 'Maçın oyuncusu', key: (r) => [r.mvps, r.avgRating ?? 0] },
-  oy: { label: 'Oy ortalaması', key: (r) => [r.avgRating ?? -1, r.played] },
+  mvp: { label: 'MVP', key: (r) => [r.mvps, r.avgRating ?? 0] },
+  oy: { label: 'Oy ort.', key: (r) => [r.avgRating ?? -1, r.played] },
 };
 
 export function TableTab({ group }) {

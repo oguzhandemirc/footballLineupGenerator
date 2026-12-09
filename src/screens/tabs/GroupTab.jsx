@@ -111,7 +111,11 @@ export function GroupTab({ group, run, reload }) {
             ))}
           </ul>
           {oldInvites.length > 0 && (
-            <button type="button" className="text-sm text-ink-400 underline" onClick={() => setShowOld((s) => !s)}>
+            <button
+              type="button"
+              className="inline-flex min-h-10 items-center text-sm text-ink-400 underline"
+              onClick={() => setShowOld((s) => !s)}
+            >
               {showOld ? 'Eski kodları gizle' : `Eski kodları göster (${oldInvites.length})`}
             </button>
           )}
@@ -158,7 +162,7 @@ export function GroupTab({ group, run, reload }) {
                   <IconButton
                     icon="x"
                     label="Gruptan çıkar"
-                    size={36}
+                    size={40}
                     onClick={async () => {
                       if (!window.confirm(`${m.displayName} gruptan çıkarılsın mı?`)) return;
                       await run('DELETE', `/members/${m.userId}`);

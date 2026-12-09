@@ -29,7 +29,7 @@ export function Button({
   ...rest
 }) {
   const sizes = {
-    sm: 'h-9 px-4 text-sm gap-1.5',
+    sm: 'h-10 px-4 text-sm gap-1.5', // 40 px: parmakla rahat dokunulsun
     md: 'h-12 px-5 text-base gap-2',
     lg: 'h-14 px-6 text-lg gap-2.5',
   };

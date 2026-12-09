@@ -22,6 +22,8 @@ export function GroupScreen({ groupId, tab }) {
   const { group, error, live, run, setGroup, reload } = useGroup(groupId);
   const toast = useToast();
   const [detailId, setDetailId] = useState(null);
+  /** Başlık satırındaki yuva: Maç sekmesi maç seçicisini buraya çizer. */
+  const [headerSlot, setHeaderSlot] = useState(null);
   const active = TABS.some((t) => t.id === tab) ? tab : 'mac';
 
   /** Hata mesajını bildirim olarak göster, sonra sunucudaki hale dön. */
@@ -79,13 +81,28 @@ export function GroupScreen({ groupId, tab }) {
     <div className="mx-auto min-h-dvh max-w-6xl px-4 pb-36 pt-5 sm:px-6">
       <header className="flex items-center gap-3">
         <IconButton icon="back" label="Gruplarım" onClick={() => navigate('/')} />
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-xl font-bold uppercase leading-none">{group.name}</p>
-          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-400">
-            <span className={`h-1.5 w-1.5 rounded-full ${live ? 'bg-lime-400 animate-live-pulse' : 'bg-ink-500'}`} />
-            {live ? 'Canlı: değişiklikler anında gelir' : 'Bağlanıyor'}
+        {/* Maç sekmesinde maç seçici aynı satıra gelir; grup adı o zaman daralır. */}
+        <div className={`min-w-0 ${active === 'mac' ? 'max-w-[38%] shrink-0 sm:max-w-xs' : 'flex-1'}`}>
+          <p className="truncate font-display text-xl font-bold uppercase leading-none" title={group.name}>
+            {group.name}
+          </p>
+          <p className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-xs text-ink-400">
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${live ? 'bg-lime-400 animate-live-pulse' : 'bg-ink-500'}`}
+            />
+            {live ? (
+              <span className="truncate">
+                Canlı
+                <span className={active === 'mac' ? 'hidden lg:inline' : 'hidden sm:inline'}>
+                  : değişiklikler anında gelir
+                </span>
+              </span>
+            ) : (
+              'Bağlanıyor'
+            )}
           </p>
         </div>
+        {active === 'mac' && <div ref={setHeaderSlot} className="min-w-0 flex-1" />}
         {group.pendingRating && (
           <IconButton
             icon="star"
@@ -106,7 +123,7 @@ export function GroupScreen({ groupId, tab }) {
           transition={{ duration: 0.2 }}
           className="mt-6"
         >
-          {active === 'mac' && <MatchTab {...ctx} />}
+          {active === 'mac' && <MatchTab {...ctx} headerSlot={headerSlot} />}
           {active === 'kadro' && <PlayersTab {...ctx} />}
           {active === 'gecmis' && <HistoryTab {...ctx} />}
           {active === 'tablo' && <TableTab {...ctx} />}
