@@ -8,7 +8,7 @@ import { DateTimeField } from '../../components/DateTimePicker';
 import { Pitch } from '../../components/Pitch';
 import { Button, Empty, Field, Icon, IconButton, Segmented, Sheet, TeamBadge, useToast } from '../../components/ui';
 import { balanceTeams } from '../../lib/balance';
-import { BIB_COLORS, ROLES, ROWS } from '../../lib/constants';
+import { BIB_COLORS, ROLES, ROLE_BY_ID, ROWS } from '../../lib/constants';
 import { WEEKDAYS, capitalize, fmtKickoff, fmtMinute, fmtNum, fmtSchedule, fmtWeekday } from '../../lib/format';
 import { arrangeTeam, balanceVerdict, swapSlots } from '../../lib/lineup';
 import { lineupText } from '../../lib/share';
@@ -347,6 +347,7 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
           )}
 
           <AttendanceBoard
+            statsById={statsById}
             att={att}
             capacity={match.capacity}
             playersById={playersById}
@@ -581,7 +582,7 @@ function useMedia(query) {
 const COLLAPSE_AT = 8;
 const COLLAPSED_SHOW = 6;
 
-function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd, onSwap }) {
+function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd, onSwap, statsById }) {
   const [open, setOpen] = useState(false);
   const [swapIn, setSwapIn] = useState(null);
   const [expanded, setExpanded] = useState({});
@@ -700,6 +701,7 @@ function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd, on
             playersById={playersById}
             onSet={onSet}
             onAdd={onAdd}
+            statsById={statsById}
           />
         </>
       )}
@@ -711,7 +713,7 @@ function AttendanceBoard({ att, capacity, playersById, isAdmin, onSet, onAdd, on
  * Yönetici katılımı herkes adına işaretler: telefonla haber veren, uygulamaya hiç girmemiş biri de olur.
  * Arama kutusuna havuzda olmayan bir ad yazılırsa mevki ve puanla havuza eklenip maça "geliyor" yazılır.
  */
-function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd }) {
+function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd, statsById = {} }) {
   const [q, setQ] = useState('');
   const [draft, setDraft] = useState({ role: 'her', score: 65 });
   const [busy, setBusy] = useState(false);
@@ -752,7 +754,7 @@ function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd }) {
   return (
     <Sheet open={open} onClose={onClose} kicker="Yönetici" title="Katılım" tall>
       <p className="mb-3 text-sm text-ink-300">
-        Telefonla haber veren ya da uygulamaya girmeyen arkadaşları sen işaretle. Listede yoksa adını yaz, havuza ekle.
+        Telefonla haber veren arkadaşları sen işaretle; listede yoksa adını yaz, havuza ekle. Yeşil nokta uygulamada, kırmızı nokta uygulamada değil demek.
       </p>
       {/* arama ve ekleme formu liste kayarken üstte kalır */}
       <div className="sticky -top-2 z-10 -mx-6 bg-ink-900 px-6 pb-2 pt-2">
@@ -848,27 +850,29 @@ function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd }) {
                 className="flex w-full items-center justify-between gap-3 py-3 text-left"
               >
                 <span className="min-w-0">
-                  <span className={`block truncate font-medium ${going ? '' : 'text-ink-300'}`}>{p.name}</span>
-                  {(saidNo || !p.claimedBy) && (
-                    <span className="block text-xs text-ink-400">
-                      {saidNo ? 'Gelemeyeceğini söyledi' : 'Uygulamada değil'}
-                    </span>
-                  )}
-                </span>
-                <span className="flex shrink-0 items-center gap-2.5">
-                  <span className={`text-xs font-semibold ${going ? 'text-lime-400' : 'text-ink-500'}`}>
-                    {going ? 'Geliyor' : 'Gelmiyor'}
-                  </span>
-                  <span
-                    aria-hidden
-                    className={`relative h-7 w-12 rounded-full transition-colors ${going ? 'bg-lime-400' : 'bg-ink-700'}`}
-                  >
-                    <motion.span
-                      className={`absolute top-1 h-5 w-5 rounded-full ${going ? 'bg-ink-950' : 'bg-ink-300'}`}
-                      animate={{ left: going ? 24 : 4 }}
-                      transition={{ type: 'spring', stiffness: 600, damping: 36 }}
+                  <span className="flex items-center gap-2">
+                    {/* yeşil: uygulamada hesabı var; kırmızı: hesabı yok, sen işaretliyorsun */}
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${p.claimedBy ? 'bg-lime-400 shadow-[0_0_8px_rgba(210,255,60,.7)]' : 'bg-live'}`}
+                      title={p.claimedBy ? 'Uygulamada' : 'Uygulamada değil'}
+                      aria-label={p.claimedBy ? 'Uygulamada' : 'Uygulamada değil'}
                     />
+                    <span className={`truncate font-medium ${going ? '' : 'text-ink-300'}`}>{p.name}</span>
                   </span>
+                  <PlayerFacts player={p} stats={statsById[p.id]} saidNo={saidNo} />
+                </span>
+                {/* Anahtar yazısız: açıkken içinde tik, kapalıyken boş. */}
+                <span
+                  aria-hidden
+                  className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${going ? 'bg-lime-400' : 'bg-ink-700'}`}
+                >
+                  <motion.span
+                    className={`absolute top-1 grid h-6 w-6 place-items-center rounded-full ${going ? 'bg-ink-950 text-lime-400' : 'bg-ink-400'}`}
+                    animate={{ left: going ? 28 : 4 }}
+                    transition={{ type: 'spring', stiffness: 600, damping: 36 }}
+                  >
+                    {going && <Icon name="check" size={14} strokeWidth={3} />}
+                  </motion.span>
                 </span>
               </button>
             </li>
@@ -888,6 +892,26 @@ function teamAverages(lineup, playersById) {
       .filter((x) => x != null);
     return scores.length ? scores.reduce((s, x) => s + x, 0) / scores.length : null;
   });
+}
+
+/** Katılım satırının alt bilgisi: mevki (kaleci öne çıkar), güç, arkadaş puanı ortalaması. */
+function PlayerFacts({ player, stats, saidNo }) {
+  const role = ROLE_BY_ID[player.role];
+  const avg = stats?.avgRating;
+  return (
+    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-xs text-ink-400">
+      <span className={player.role === 'kaleci' ? 'font-semibold text-lime-400' : ''}>{role?.label ?? 'Her yer'}</span>
+      {player.score != null && (
+        <span>
+          Güç <span className="font-display text-sm font-bold text-ink-100">{player.score}</span>
+        </span>
+      )}
+      <span>
+        Ort <span className="font-display text-sm font-bold text-ink-100">{avg != null ? fmtNum(avg, 1) : '–'}</span>
+      </span>
+      {saidNo && <span className="text-live">Gelemem dedi</span>}
+    </span>
+  );
 }
 
 function TeamsHeader({ match, isAdmin, onEdit, averages }) {
