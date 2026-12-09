@@ -579,6 +579,13 @@ function useMedia(query) {
   return hit;
 }
 
+// Katılım penceresinde gelmeyenlerin sırası (gelenler her zaman üstte).
+const SORT_OPTIONS = [
+  { id: 'name', label: 'Ad' },
+  { id: 'score', label: 'Güç' },
+  { id: 'avg', label: 'Ort' },
+];
+
 const COLLAPSE_AT = 8;
 const COLLAPSED_SHOW = 6;
 
@@ -727,10 +734,32 @@ function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd, stats
 
   const norm = (s) => s.toLocaleLowerCase('tr-TR').trim();
   const query = norm(q);
-  const players = Object.values(playersById)
-    .filter((p) => !p.archived)
-    .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
-  const shown = query ? players.filter((p) => norm(p.name).includes(query)) : players;
+  const players = Object.values(playersById).filter((p) => !p.archived);
+
+  // Sıra pencere açılırken (ya da sıralama değişince) bir kez kurulur: gelenler üstte, sonra seçilen ölçüte göre.
+  // Pencere açıkken birini işaretlemek sırayı oynatmaz; satır yerinde kalır.
+  const [sortBy, setSortBy] = useState('name');
+  const [order, setOrder] = useState([]);
+  const latest = useRef({ players, att, statsById });
+  latest.current = { players, att, statsById };
+  useEffect(() => {
+    if (!open) return;
+    const { players: ps, att: a, statsById: st } = latest.current;
+    const going = new Set([...a.squad, ...a.bench]);
+    const key = (p) =>
+      sortBy === 'score' ? -(p.score ?? -1) : sortBy === 'avg' ? -(st[p.id]?.avgRating ?? -1) : 0;
+    const sorted = [...ps].sort(
+      (x, y) =>
+        Number(going.has(y.id)) - Number(going.has(x.id)) ||
+        key(x) - key(y) ||
+        x.name.localeCompare(y.name, 'tr'),
+    );
+    setOrder(sorted.map((p) => p.id));
+  }, [open, sortBy]);
+  const rank = new Map(order.map((id, i) => [id, i]));
+  // Pencere açıkken eklenen yeni oyuncu en üstte görünsün.
+  const ordered = [...players].sort((x, y) => (rank.get(x.id) ?? -1) - (rank.get(y.id) ?? -1));
+  const shown = query ? ordered.filter((p) => norm(p.name).includes(query)) : ordered;
   const canAdd = query.length >= 2 && !players.some((p) => norm(p.name) === query);
   // Benzer adlar varken yazan kişi büyük ihtimalle arıyor: form ancak istenince açılır.
   const [adding, setAdding] = useState(false);
@@ -752,7 +781,31 @@ function AttendanceEditor({ open, onClose, att, playersById, onSet, onAdd, stats
   }
 
   return (
-    <Sheet open={open} onClose={onClose} kicker="Yönetici" title="Katılım" tall>
+    <Sheet
+      open={open}
+      onClose={onClose}
+      kicker="Yönetici"
+      title="Katılım"
+      tall
+      actions={
+        <div className="flex rounded-full bg-ink-800 p-1" role="radiogroup" aria-label="Sıralama">
+          {SORT_OPTIONS.map((o) => (
+            <button
+              key={o.id}
+              type="button"
+              role="radio"
+              aria-checked={sortBy === o.id}
+              onClick={() => setSortBy(o.id)}
+              className={`h-8 rounded-full px-3 text-xs font-semibold transition-colors ${
+                sortBy === o.id ? 'bg-paper text-ink-950' : 'text-ink-300 hover:text-ink-100'
+              }`}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      }
+    >
       <p className="mb-3 text-sm text-ink-300">
         Telefonla haber veren arkadaşları sen işaretle; listede yoksa adını yaz, havuza ekle. Yeşil nokta uygulamada, kırmızı nokta uygulamada değil demek.
       </p>

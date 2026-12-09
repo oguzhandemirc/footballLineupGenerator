@@ -187,7 +187,7 @@ export function TeamBadge({ color, name, size = 56, className }) {
  * Alttan açılan pencere (telefonda) / ortalanmış pencere (masaüstünde).
  * tall: içerik süzüldükçe pencere boy değiştirip zıplamasın diye yükseklik sabit.
  */
-export function Sheet({ open, onClose, title, kicker, children, footer, wide, tall }) {
+export function Sheet({ open, onClose, title, kicker, children, footer, wide, tall, actions }) {
   // Aşağı çekip kapatma yalnız telefonda; masaüstünde fareyle tutunca pencere yerinden oynamasın.
   const [phone] = useState(() => !window.matchMedia('(min-width: 640px)').matches);
   const panelRef = useRef(null);
@@ -245,7 +245,11 @@ export function Sheet({ open, onClose, title, kicker, children, footer, wide, ta
                 {kicker && <p className="display-kicker text-2xl sm:text-2xl">{kicker}</p>}
                 <h2 className="font-display text-4xl font-extrabold uppercase leading-none">{title}</h2>
               </div>
-              <IconButton icon="x" label="Kapat" onClick={onClose} size={40} />
+              {/* actions: başlık satırının sağında, kapatma düğmesinin solunda (ör. sıralama) */}
+              <div className="flex items-center gap-2 self-end">
+                {actions}
+                <IconButton icon="x" label="Kapat" onClick={onClose} size={40} />
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto px-6 pb-6 pt-2" onPointerDownCapture={(e) => e.stopPropagation()}>
               {children}
