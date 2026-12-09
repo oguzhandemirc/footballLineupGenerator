@@ -239,88 +239,90 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto }) {
   }
 
   return (
-    <Sheet open={open} onClose={onClose} kicker={player ? 'Düzenle' : 'Yeni'} title="Oyuncu">
-      <form onSubmit={submit} className="space-y-5">
+    <Sheet open={open} onClose={onClose} kicker={player ? 'Düzenle' : 'Yeni'} title="Oyuncu" wide>
+      {/* Masaüstünde iki sütun (kart | form) ki pencere kaydırma istemesin; telefonda alt alta. */}
+      <form onSubmit={submit} className="grid gap-5 sm:grid-cols-[200px_1fr] sm:gap-8">
         {/* Kart önizlemesi: puan değiştikçe kartın bandı değişir */}
-        <div className="flex justify-center py-2">
+        <div className="flex flex-col items-center gap-3 sm:pt-1">
           <motion.div key={`${form.score >= 90}${form.score >= 85}${form.score >= 80}${form.score >= 75}${form.score >= 70}`} initial={{ rotateY: 90 }} animate={{ rotateY: 0 }} transition={{ type: 'spring', stiffness: 200, damping: 18 }}>
             <PlayerCard player={{ ...form, photoId: player?.photoId, name: form.name || 'Oyuncu' }} size="lg" />
           </motion.div>
-        </div>
-        {player && (
-          <div className="flex justify-center">
-            {onPhoto ? (
+          {player &&
+            (onPhoto ? (
               <Button size="sm" variant="ghost" icon="camera" onClick={onPhoto}>
                 {player.photoId ? 'Fotoğrafı değiştir' : 'Fotoğraf ekle'}
               </Button>
             ) : (
-              <p className="text-center text-xs text-ink-400">
+              <p className="max-w-[220px] text-center text-xs text-ink-400">
                 Fotoğrafını {player.claimedBy} kendi hesabından ekler (Grup sekmesi, Kartın).
               </p>
-            )}
-          </div>
-        )}
-        <Field label="Ad">
-          <input
-            className="field"
-            value={form.name}
-            maxLength={30}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            placeholder="ornek: Burak"
-            required
-          />
-        </Field>
-        <div>
-          <span className="label">Mevki</span>
-          <div className="grid grid-cols-4 gap-2">
-            {ROLES.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => setForm({ ...form, role: r.id })}
-                className={`h-11 rounded-full text-sm font-medium ${form.role === r.id ? 'bg-lime-400 text-ink-950' : 'bg-ink-800'}`}
-              >
-                {r.label}
-              </button>
             ))}
+        </div>
+        <div className="space-y-5">
+          <Field label="Ad">
+            <input
+              className="field"
+              value={form.name}
+              maxLength={30}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="ornek: Burak"
+              required
+            />
+          </Field>
+          <div>
+            <span className="label">Mevki</span>
+            <div className="grid grid-cols-4 gap-2">
+              {ROLES.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setForm({ ...form, role: r.id })}
+                  className={`h-11 rounded-full text-sm font-medium ${form.role === r.id ? 'bg-lime-400 text-ink-950' : 'bg-ink-800'}`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="flex items-baseline justify-between">
+              <span className="label">Puan</span>
+              <span className="font-display text-3xl font-extrabold leading-none text-lime-400">{form.score}</span>
+            </div>
+            <input
+              type="range"
+              min="1"
+              max="99"
+              value={form.score}
+              onChange={(e) => setForm({ ...form, score: Number(e.target.value) })}
+              className="w-full accent-lime-400"
+              aria-label="Puan"
+            />
+            <p className="mt-1 text-xs text-ink-400">
+              Puanı yalnız yöneticiler görür. Maç sonrası oyuncuların birbirine verdiği puanlar Tablo sekmesinde.
+            </p>
+          </div>
+          {error && <p className="text-sm text-live">{error}</p>}
+          <div className="flex gap-3">
+            {onDelete && (
+              <Button
+                variant="danger"
+                icon="trash"
+                className="flex-1"
+                onClick={async () => {
+                  if (!window.confirm(`${player.name} kadrodan çıkarılsın mı? Geçmiş maçlarda adı kalır.`)) return;
+                  await onDelete();
+                  onClose();
+                }}
+              >
+                Kadrodan çıkar
+              </Button>
+            )}
+            <Button type="submit" className="flex-[1.4]" loading={busy}>
+              {player ? 'Kaydet' : 'Kadroya ekle'}
+            </Button>
           </div>
         </div>
-        <div>
-          <div className="flex items-baseline justify-between">
-            <span className="label">Puan</span>
-            <span className="font-display text-3xl font-extrabold text-lime-400">{form.score}</span>
-          </div>
-          <input
-            type="range"
-            min="1"
-            max="99"
-            value={form.score}
-            onChange={(e) => setForm({ ...form, score: Number(e.target.value) })}
-            className="w-full accent-lime-400"
-            aria-label="Puan"
-          />
-          <p className="mt-1 text-xs text-ink-400">
-            Puanı yalnız yöneticiler görür. Maç sonrası oyuncuların birbirine verdiği puanlar Tablo sekmesinde.
-          </p>
-        </div>
-        {error && <p className="text-sm text-live">{error}</p>}
-        <Button type="submit" size="lg" className="w-full" loading={busy}>
-          {player ? 'Kaydet' : 'Kadroya ekle'}
-        </Button>
-        {onDelete && (
-          <Button
-            variant="danger"
-            className="w-full"
-            icon="trash"
-            onClick={async () => {
-              if (!window.confirm(`${player.name} kadrodan çıkarılsın mı? Geçmiş maçlarda adı kalır.`)) return;
-              await onDelete();
-              onClose();
-            }}
-          >
-            Kadrodan çıkar
-          </Button>
-        )}
       </form>
     </Sheet>
   );
