@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useGroupStats } from '../../api/useGroupStats';
 import { DrawOverlay, EmptyGoal } from '../../components/art';
 import { MatchTicket, ScoreHero, TeamCompare } from '../../components/match';
 import { DateTimeField } from '../../components/DateTimePicker';
@@ -153,6 +154,7 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
   const [drawing, setDrawing] = useState(false);
   const [history, setHistory] = useState([]);
   const [view, setView] = useState('saha');
+  const statsById = useGroupStats(group);
   const schedule = match.scheduleId ? group.schedules?.find((s) => s.id === match.scheduleId) : null;
   /** İyimser güncelleme: yalnız bu maçın kadrosunu değiştir. */
   const patchLineup = (lineup) =>
@@ -374,6 +376,7 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
                   playersById={playersById}
                   editable={me.isAdmin}
                   onSwap={swap}
+                  statsById={statsById}
                   drawKey={String(lineup.meta?.drawnAt ?? 'x')}
                 />
                 {me.isAdmin && (

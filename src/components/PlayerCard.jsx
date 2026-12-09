@@ -57,7 +57,13 @@ export const PlayerCard = forwardRef(function PlayerCard(
   const h = Math.round(s.w * 1.56);
   const shortName = shortenName(player?.name ?? '');
   const photo = player?.photoSrc ?? photoUrl(player?.photoId);
-  const statRows = stats && size !== 'xs' && size !== 'xxs' ? cardStats(stats, size === 'lg' ? 3 : 2) : null;
+  const statRows =
+    stats && size !== 'xxs' && !mvp && goals === 0
+      ? size === 'sm' || size === 'xs'
+        ? compactStats(stats)
+        : cardStats(stats, size === 'lg' ? 3 : 2)
+      : null;
+  const compact = size === 'sm' || size === 'xs';
 
   return (
     <div
@@ -130,7 +136,7 @@ export const PlayerCard = forwardRef(function PlayerCard(
       {/* alt iki sütun: halı saha karnesi */}
       {statRows && (
         <div
-          className="absolute left-[14%] right-[14%] top-[64%] grid grid-cols-2 gap-x-[10%] font-display leading-[1.2]"
+          className={`absolute grid grid-cols-2 font-display leading-[1.2] ${compact ? 'left-[10%] right-[10%] top-[66%] gap-x-[6%]' : 'left-[14%] right-[14%] top-[64%] gap-x-[10%]'}`}
           style={{ color: tier.ink, fontSize: s.role }}
           aria-label={statRows.flat().map((x) => `${x.label} ${x.value}`).join(', ')}
         >
@@ -190,6 +196,12 @@ function cardStats(st, rowsPerCol) {
     { label: 'SERİ', value: st.streak ?? 0 },
   ];
   return [left.slice(0, rowsPerCol), right.slice(0, rowsPerCol)];
+}
+
+/** Sahadaki küçük kart: tek satır, en çok merak edilen iki rakam (gol, arkadaş puanı ortalaması). */
+function compactStats(st) {
+  const [left, right] = cardStats(st, 3);
+  return [[left[1]], [right[1]]];
 }
 
 function shortenName(name) {

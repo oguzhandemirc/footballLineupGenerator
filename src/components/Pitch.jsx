@@ -13,6 +13,7 @@ import { LayoutGroup, motion } from 'framer-motion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BIB_BY_ID, ROWS } from '../lib/constants';
 import { isOffPosition, parseSlotId, slotId } from '../lib/lineup';
+import { NO_STATS } from '../api/useGroupStats';
 import { PlayerCard } from './PlayerCard';
 
 // Saha iki yönde çizilir:
@@ -174,7 +175,7 @@ function TacticLines({ positions, lineup, drawKey, horizontal }) {
   );
 }
 
-function Slot({ pos, player, team, size, editable, selected, onTap, order, drawKey, reveal, horizontal, mvp, goals, activeId }) {
+function Slot({ pos, player, team, size, editable, selected, onTap, order, drawKey, reveal, horizontal, mvp, goals, stats, activeId }) {
   const id = slotId(pos.ref);
   const drag = useDraggable({ id, disabled: !editable });
   const drop = useDroppable({ id, disabled: !editable });
@@ -221,6 +222,7 @@ function Slot({ pos, player, team, size, editable, selected, onTap, order, drawK
             selected={selected || isTarget}
             mvp={mvp}
             goals={goals}
+            stats={stats}
           />
         </button>
       </motion.div>
@@ -232,7 +234,7 @@ function Slot({ pos, player, team, size, editable, selected, onTap, order, drawK
  * @param {{ lineup, playersById, editable?, onSwap?(a,b), mvpId?, goals?, drawKey?, reserve? }} props
  *   reserve: yatay sahada pencere yüksekliğinden düşülecek px (pencere içinde başlık/skor daha uzunsa büyüt).
  */
-export function Pitch({ lineup, playersById, editable = false, onSwap, mvpId, goals = {}, drawKey = 'x', reserve }) {
+export function Pitch({ lineup, playersById, editable = false, onSwap, mvpId, goals = {}, statsById, drawKey = 'x', reserve }) {
   const wrapRef = useRef(null);
   const box = usePitchBox(wrapRef, reserve);
   const { horizontal } = box;
@@ -312,6 +314,7 @@ export function Pitch({ lineup, playersById, editable = false, onSwap, mvpId, go
                   onTap={tap}
                   mvp={mvpId === pos.id}
                   goals={goals[pos.id] ?? 0}
+                  stats={statsById ? (statsById[pos.id] ?? NO_STATS) : undefined}
                   activeId={activeId}
                 />
               ))}

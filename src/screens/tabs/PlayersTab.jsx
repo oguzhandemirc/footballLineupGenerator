@@ -1,13 +1,12 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { useEffect, useMemo, useState } from 'react';
-import { api } from '../../api/client';
+import { useMemo, useState } from 'react';
 import { EmptyGoal } from '../../components/art';
 import { PhotoSheet } from '../../components/PhotoPicker';
 import { PlayerCard } from '../../components/PlayerCard';
 import { Button, Chip, Empty, Field, Icon, IconButton, Sheet, useToast } from '../../components/ui';
 import { ROLES, ROLE_BY_ID } from '../../lib/constants';
 
-const NO_STATS = { played: 0, goals: 0, mvps: 0, winRate: 0, avgRating: null, streak: 0 };
+import { NO_STATS, useGroupStats } from '../../api/useGroupStats';
 
 export function PlayersTab({ group, run }) {
   const toast = useToast();
@@ -17,18 +16,8 @@ export function PlayersTab({ group, run }) {
   const [editing, setEditing] = useState(null); // null | 'new' | player
   const [ruleOpen, setRuleOpen] = useState(false);
   const [photoFor, setPhotoFor] = useState(null);
-  const [statsById, setStatsById] = useState({});
-
   // Kartların alt sütunları lig tablosundan: maç, gol, MVP, galibiyet %, arkadaş puanı, seri.
-  useEffect(() => {
-    let alive = true;
-    api(`/groups/${group.id}/stats`)
-      .then((s) => alive && setStatsById(Object.fromEntries(s.table.map((r) => [r.playerId, r]))))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [group.id, group.version]);
+  const statsById = useGroupStats(group);
 
   const list = useMemo(() => {
     const q = query.trim().toLocaleLowerCase('tr-TR');
