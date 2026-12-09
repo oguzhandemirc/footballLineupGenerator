@@ -185,9 +185,13 @@ export function TeamBadge({ color, name, size = 56, className }) {
 
 export function Sheet({ open, onClose, title, kicker, children, footer, wide }) {
   const panelRef = useRef(null);
+  // onClose her çizimde yeni fonksiyon olabilir; efekt ona bağlı olursa her tuş vuruşunda yeniden
+  // çalışır ve odağı ilk alana geri atar. Bu yüzden ref üzerinden okunur, efekt yalnız `open`a bağlı.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e) => e.key === 'Escape' && onClose?.();
+    const onKey = (e) => e.key === 'Escape' && closeRef.current?.();
     document.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -197,7 +201,7 @@ export function Sheet({ open, onClose, title, kicker, children, footer, wide }) 
       document.body.style.overflow = prev;
       clearTimeout(t);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   return (
     <AnimatePresence>

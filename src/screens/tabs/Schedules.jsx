@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Button, Field, Icon, IconButton, Sheet, useToast } from '../../components/ui';
-import { WEEKDAYS, fmtMinute, fmtSchedule, parseMinute } from '../../lib/format';
+import { WEEKDAYS, fmtSchedule } from '../../lib/format';
 import { Stepper } from './MatchTab';
+import { TimeStrip } from '../../components/DateTimePicker';
 
 // Pazartesiden başlayan hafta (Türkiye'de alışılan sıra); değerler JS getDay (0 = pazar).
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
@@ -105,7 +106,7 @@ export function Schedules({ group, run }) {
 function ScheduleSheet({ open, schedule, onClose, onSave, onToggle, onDelete }) {
   const [form, setForm] = useState({
     weekday: schedule?.weekday ?? 4,
-    time: fmtMinute(schedule?.minute ?? 21 * 60),
+    minute: schedule?.minute ?? 21 * 60,
     place: schedule?.place ?? '',
     capacity: schedule?.capacity ?? 14,
   });
@@ -128,12 +129,7 @@ function ScheduleSheet({ open, schedule, onClose, onSave, onToggle, onDelete }) 
 
   function submit(e) {
     e.preventDefault();
-    const minute = parseMinute(form.time);
-    if (minute == null) {
-      setError('Saati 22:00 biçiminde gir.');
-      return;
-    }
-    act(() => onSave({ weekday: form.weekday, minute, place: form.place, capacity: Number(form.capacity) }));
+    act(() => onSave({ weekday: form.weekday, minute: form.minute, place: form.place, capacity: Number(form.capacity) }));
   }
 
   return (
@@ -158,9 +154,11 @@ function ScheduleSheet({ open, schedule, onClose, onSave, onToggle, onDelete }) 
             ))}
           </div>
         </div>
-        <Field label="Saat" hint="İstanbul saatiyle.">
-          <input type="time" className="field" value={form.time} onChange={(e) => set('time', e.target.value)} required />
-        </Field>
+        <div>
+          <span className="label">Saat</span>
+          <TimeStrip value={form.minute} onChange={(m) => set('minute', m)} />
+          <p className="mt-1.5 text-xs text-ink-400">İstanbul saatiyle.</p>
+        </div>
         <Field label="Saha">
           <input
             className="field"

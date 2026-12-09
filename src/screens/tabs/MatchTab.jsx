@@ -2,11 +2,12 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useMemo, useState } from 'react';
 import { DrawOverlay, EmptyGoal } from '../../components/art';
 import { MatchTicket, ScoreHero, TeamCompare } from '../../components/match';
+import { DateTimeField } from '../../components/DateTimePicker';
 import { Pitch } from '../../components/Pitch';
 import { Button, Empty, Field, Icon, IconButton, Segmented, Sheet, TeamBadge, useToast } from '../../components/ui';
 import { balanceTeams } from '../../lib/balance';
 import { BIB_COLORS, ROWS } from '../../lib/constants';
-import { WEEKDAYS, capitalize, fmtKickoff, fmtMinute, fmtNum, fmtSchedule, fmtWeekday, fromLocalInput, toLocalInput } from '../../lib/format';
+import { WEEKDAYS, capitalize, fmtKickoff, fmtMinute, fmtNum, fmtSchedule, fmtWeekday } from '../../lib/format';
 import { arrangeTeam, balanceVerdict, swapSlots } from '../../lib/lineup';
 import { lineupText } from '../../lib/share';
 import { randomTeamName } from '../../lib/teamNames';
@@ -676,13 +677,13 @@ function MatchFormSheet({ open, onClose, match, onSubmit, onCancelMatch }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const f = form ?? {
-    startsAt: toLocalInput(match?.startsAt ?? nextWeek()),
+    startsAt: match?.startsAt ?? nextWeek(),
     place: match?.place ?? '',
     capacity: match?.capacity ?? 14,
     repeat: false,
   };
   const set = (k, v) => setForm({ ...f, [k]: v });
-  const startsAtMs = fromLocalInput(f.startsAt);
+  const startsAtMs = f.startsAt;
 
   async function submit(e) {
     e.preventDefault();
@@ -719,9 +720,11 @@ function MatchFormSheet({ open, onClose, match, onSubmit, onCancelMatch }) {
       title="Maç"
     >
       <form onSubmit={submit} className="space-y-4">
-        <Field label="Tarih ve saat">
-          <input type="datetime-local" className="field" value={f.startsAt} onChange={(e) => set('startsAt', e.target.value)} />
-        </Field>
+        <div>
+          <span className="label">Gün ve saat</span>
+          {/* Yeni maç geçmişe kurulamaz; düzenlemede (sonucu bekleyen maç) kısıt yok. */}
+          <DateTimeField value={f.startsAt} min={match ? undefined : Date.now()} onChange={(v) => set('startsAt', v)} />
+        </div>
         <Field label="Saha">
           <input
             className="field"

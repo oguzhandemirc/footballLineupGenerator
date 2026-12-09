@@ -2,12 +2,13 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../api/AuthContext';
 import { api } from '../../api/client';
+import { DateTimeField } from '../../components/DateTimePicker';
 import { PhotoSheet } from '../../components/PhotoPicker';
 import { Schedules } from './Schedules';
 import { PlayerCard } from '../../components/PlayerCard';
 import { Button, Chip, Field, Icon, IconButton, Sheet, Toggle, useToast } from '../../components/ui';
 import { navigate } from '../../hooks/useHashRoute';
-import { fmtDay, fmtRemaining, fmtTime, formatCode, fromLocalInput, toLocalInput } from '../../lib/format';
+import { fmtDay, fmtRemaining, fmtTime, formatCode } from '../../lib/format';
 import { TTL_PRESETS, USE_PRESETS, inviteLink } from '../../lib/invite';
 
 const STATUS_LABEL = {
@@ -267,9 +268,15 @@ function InviteRow({ inv, now, onShare, onRevoke }) {
   );
 }
 
+/** Saat şeridi yarım saatlik: varsayılan bitiş de yarım saate yuvarlansın. */
+function roundHalfHour(ms) {
+  const step = 30 * 60000;
+  return Math.ceil(ms / step) * step;
+}
+
 function InviteSheet({ open, onClose, onCreate }) {
   const [ttl, setTtl] = useState(10080);
-  const [custom, setCustom] = useState('');
+  const [custom, setCustom] = useState(null);
   const [uses, setUses] = useState(null);
   const [customUses, setCustomUses] = useState('');
   const [busy, setBusy] = useState(false);
@@ -281,7 +288,7 @@ function InviteSheet({ open, onClose, onCreate }) {
     setBusy(true);
     setError(null);
     try {
-      const body = isCustomTtl ? { expiresAt: fromLocalInput(custom) } : { ttlMinutes: ttl };
+      const body = isCustomTtl ? { expiresAt: custom } : { ttlMinutes: ttl };
       body.maxUses = isCustomUses ? Number(customUses) : uses;
       await onCreate(body);
       onClose();
@@ -307,7 +314,7 @@ function InviteSheet({ open, onClose, onCreate }) {
               active={isCustomTtl}
               onClick={() => {
                 setTtl('custom');
-                if (!custom) setCustom(toLocalInput(Date.now() + 2 * 86400000));
+                if (!custom) setCustom(roundHalfHour(Date.now() + 2 * 86400000));
               }}
             >
               Tarih seç
@@ -315,13 +322,9 @@ function InviteSheet({ open, onClose, onCreate }) {
           </div>
           {isCustomTtl && (
             <Field hint="En az 5 dakika, en fazla 90 gün.">
-              <input
-                type="datetime-local"
-                className="field mt-3"
-                value={custom}
-                min={toLocalInput(Date.now() + 5 * 60000)}
-                onChange={(e) => setCustom(e.target.value)}
-              />
+              <div className="mt-3">
+                <DateTimeField value={custom} min={Date.now() + 5 * 60000} onChange={setCustom} />
+              </div>
             </Field>
           )}
         </div>
