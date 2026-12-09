@@ -7,6 +7,12 @@
     color-scheme: dark;
     -webkit-tap-highlight-color: transparent;
   }
+  /* Masaüstünde sayfa sonunda esneyip sabit alt menüyü oynatmasın (dokunmatikte aşağı çekip yenileme kalsın). */
+  @media (hover: hover) and (pointer: fine) {
+    html {
+      overscroll-behavior-y: none;
+    }
+  }
   body {
     @apply bg-ink-950 font-sans text-ink-100 antialiased;
     min-height: 100dvh;

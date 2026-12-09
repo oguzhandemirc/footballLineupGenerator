@@ -147,7 +147,9 @@ export function GroupScreen({ groupId, tab }) {
 /** Referanstaki yüzen hap biçimli alt menü. */
 function BottomNav({ groupId, active }) {
   return (
-    <nav
+    <motion.nav
+      // layoutRoot: sabit menüdeki seçili hap, sayfa kaydırılınca kaymış konumdan animasyon yapmasın
+      layoutRoot
       className="fixed inset-x-0 bottom-0 z-30 flex justify-center px-3"
       style={{ paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }}
       aria-label="Grup menüsü"
@@ -180,6 +182,6 @@ function BottomNav({ groupId, active }) {
           );
         })}
       </div>
-    </nav>
+    </motion.nav>
   );
 }
