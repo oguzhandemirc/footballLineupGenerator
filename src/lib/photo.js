@@ -34,6 +34,21 @@ async function loadSegmenter() {
   return segmenterPromise;
 }
 
+/**
+ * Fotoğraf telefonun ön kamerasıyla mı çekildi? iPhone EXIF'teki lens adına "front camera" yazar
+ * (ör. "iPhone 13 front camera 2.71mm f/2.2"). Bulunamazsa false: galeriden seçilen fotoğraf çevrilmez.
+ */
+export async function looksLikeFrontCamera(file) {
+  try {
+    const head = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer());
+    let text = '';
+    for (let i = 0; i < head.length; i += 1) text += head[i] >= 32 && head[i] < 127 ? String.fromCharCode(head[i]) : ' ';
+    return /front\s?camera|frontcamera/i.test(text);
+  } catch {
+    return false;
+  }
+}
+
 async function decode(file) {
   try {
     return await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -122,7 +137,7 @@ const toBlob = (c, type, q) => new Promise((resolve) => c.toBlob(resolve, type, 
  * @param {(step: 'model'|'cutout'|'compress') => void} [onStep]
  * @returns {Promise<{ dataUrl: string, bytes: number, cutout: boolean }>}
  */
-export async function processSelfie(file, onStep = () => {}) {
+export async function processSelfie(file, onStep = () => {}, { mirror = false } = {}) {
   if (!file?.type?.startsWith('image/')) throw new Error('Bir fotoğraf dosyası seç.');
   const src = await decode(file);
   const sw = src.width;
@@ -132,7 +147,13 @@ export async function processSelfie(file, onStep = () => {}) {
   const h = Math.round(sh * k);
   const work = canvas(w, h);
   const ctx = work.getContext('2d', { willReadFrequently: true });
+  if (mirror) {
+    // Ön kamera önizlemesi aynalıdır; kişi kendini öyle tanır. Kayıt da öyle olsun.
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+  }
   ctx.drawImage(src, 0, 0, w, h);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   src.close?.();
 
   // 1) Arka planı sil. Model yüklenemezse fotoğraf olduğu gibi kırpılır.

@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { useRef, useState } from 'react';
-import { processSelfie, warmUpSegmenter } from '../lib/photo';
+import { looksLikeFrontCamera, processSelfie, warmUpSegmenter } from '../lib/photo';
 import { PlayerCard } from './PlayerCard';
 import { Button, Sheet, Spinner } from './ui';
 
@@ -20,10 +20,14 @@ export function PhotoSheet({ open, onClose, player, title = 'Kartın', onSave, o
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [file, setFile] = useState(null);
+  const [mirror, setMirror] = useState(false);
 
   function reset() {
     setStep(null);
     setResult(null);
+    setFile(null);
+    setMirror(false);
     setError(null);
     setBusy(false);
   }
@@ -32,15 +36,29 @@ export function PhotoSheet({ open, onClose, player, title = 'Kartın', onSave, o
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const front = await looksLikeFrontCamera(file);
+    setFile(file);
+    setMirror(front);
+    await run(file, front);
+  }
+
+  async function run(f, mir) {
     setError(null);
     setResult(null);
     try {
-      setResult(await processSelfie(file, setStep));
+      setResult(await processSelfie(f, setStep, { mirror: mir }));
     } catch (err) {
       setError(err.message || 'Fotoğraf işlenemedi. Başka bir fotoğraf dene.');
     } finally {
       setStep(null);
     }
+  }
+
+  /** Fotoğrafı yatayda çevir (ayna). Kişi kendini nasıl tanıyorsa öyle kalsın. */
+  function flip() {
+    const next = !mirror;
+    setMirror(next);
+    run(file, next);
   }
 
   async function save() {
@@ -116,9 +134,14 @@ export function PhotoSheet({ open, onClose, player, title = 'Kartın', onSave, o
               <Button size="lg" icon="check" loading={busy} onClick={save}>
                 Kartıma koy
               </Button>
-              <Button variant="ghost" icon="camera" disabled={busy} onClick={() => input.current?.click()}>
-                Başka fotoğraf seç
-              </Button>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="ghost" icon="swap" disabled={busy || Boolean(step)} onClick={flip}>
+                  Aynala
+                </Button>
+                <Button variant="ghost" icon="camera" disabled={busy} onClick={() => input.current?.click()}>
+                  Başka fotoğraf
+                </Button>
+              </div>
             </>
           ) : (
             <Button
