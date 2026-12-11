@@ -30,9 +30,9 @@ import {
   isUuid,
   oneOf,
   optionalDate,
-  optionalText,
+  optionalPublicName,
+  publicName,
   password,
-  text,
   username,
   uuid,
 } from './validate.js';
@@ -47,7 +47,21 @@ const SETTING_COLUMNS = {
   peerRating: 'peer_rating',
   dynamicScore: 'dynamic_score',
 };
-const GOALS_OVER_SCORE = 'Oyunculara yazılan goller takımın skorundan fazla olamaz.';
+/**
+ * Kart fotoğrafı: hesabın selfiesi öncelikli, yoksa yöneticinin koyduğu. Bakan kişi ($2) oyuncunun
+ * hesabını engellediyse fotoğraf kimliği hiç gönderilmez (App Store 1.2). `blocked` da döner.
+ */
+const PLAYER_PHOTO_JOINS = `
+  LEFT JOIN memberships ms ON ms.player_id = p.id
+  LEFT JOIN users u ON u.id = ms.user_id
+  LEFT JOIN user_blocks ub ON ub.user_id = $2 AND ub.blocked_user_id = ms.user_id`;
+const PLAYER_PHOTO_SQL = `
+  CASE WHEN ub.user_id IS NULL THEN COALESCE(u.photo_id, p.photo_id) END AS photo_id,
+  (ub.user_id IS NOT NULL) AS blocked`;
+export const REPORT_REASONS = ['photo', 'name', 'abuse', 'other'];
+const REPORT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const MAX_REPORTS_PER_DAY = 20;
+const GOALS_OVER_SCORE ='Oyunculara yazılan goller takımın skorundan fazla olamaz.';
 const ms = (d) => (d ? new Date(d).getTime() : null);
 const publicUser = (u) => ({
   id: u.id,
@@ -259,12 +273,10 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       db.query(`SELECT * FROM groups WHERE id = $1`, [groupId]),
       // Hesabın selfiesi her grupta görünür; hesabı olmayan oyuncuya yöneticinin yüklediği.
       db.query(
-        `SELECT p.id, p.name, p.score, p.role, p.archived_at, COALESCE(u.photo_id, p.photo_id) AS photo_id
-           FROM players p
-           LEFT JOIN memberships ms ON ms.player_id = p.id
-           LEFT JOIN users u ON u.id = ms.user_id
+        `SELECT p.id, p.name, p.score, p.role, p.archived_at, ${PLAYER_PHOTO_SQL}
+           FROM players p ${PLAYER_PHOTO_JOINS}
           WHERE p.group_id = $1 ORDER BY lower(p.name)`,
-        [groupId],
+        [groupId, userId],
       ),
       db.query(
         `SELECT m.user_id, m.role, m.player_id, m.joined_at, u.display_name, u.username
@@ -299,6 +311,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
           score: showScores ? (scores.get(p.id)?.effective ?? p.score) : null,
           ...(m.isAdmin ? { baseScore: p.score } : {}),
           photoId: p.photo_id,
+          blocked: p.blocked,
           claimedBy: claimedBy[p.id] ?? null,
         })),
       archivedPlayers: players
@@ -445,7 +458,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     if (!authLimit(`reg:${ctx.ip}`)) throw tooMany();
     const name = username(ctx.body.username);
     const pass = password(ctx.body.password);
-    const displayName = text(ctx.body.displayName ?? name, { field: 'Görünen ad', max: 30 });
+    const displayName = publicName(ctx.body.displayName ?? name, { field: 'Görünen ad', max: 30 });
     const result = await tx(pool, async (c) => {
       const { rows: exists } = await c.query(`SELECT 1 FROM users WHERE lower(username) = lower($1)`, [
         name,
@@ -523,7 +536,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
 
   router.patch('/api/me', async (ctx) => {
     const user = await currentUser(ctx);
-    const displayName = text(ctx.body.displayName, { field: 'Görünen ad', max: 30 });
+    const displayName = publicName(ctx.body.displayName, { field: 'Görünen ad', max: 30 });
     await pool.query(`UPDATE users SET display_name = $1 WHERE id = $2`, [displayName, user.id]);
     return { user: publicUser({ ...user, displayName }) };
   });
@@ -547,6 +560,40 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
   router.delete('/api/me/devices/:token', async (ctx) => {
     const user = await currentUser(ctx);
     await pool.query(`DELETE FROM devices WHERE token = $1 AND user_id = $2`, [ctx.params.token, user.id]);
+    return { ok: true };
+  });
+
+  // ---------- engelleme (App Store 1.2) ----------
+  // Engelleyen, engellediği hesabın fotoğrafını hiçbir grupta görmez (groupView ve maç ayrıntısı
+  // fotoğraf kimliğini göndermez). Yalnız engelleyenin görünümü değişir; hub.bump gerekmez,
+  // istemci kendi görünümünü yeniden yükler.
+  router.put('/api/me/blocks/:userId', async (ctx) => {
+    const user = await currentUser(ctx);
+    const target = ctx.params.userId;
+    if (!isUuid(target)) throw notFound('Kullanıcı bulunamadı.');
+    if (target === user.id) throw badRequest('Kendini engelleyemezsin.');
+    // Yalnız aynı grupta olduğun birini engelleyebilirsin (kullanıcı kimliği taraması olmasın).
+    const { rows } = await pool.query(
+      `SELECT 1 FROM memberships a JOIN memberships b ON b.group_id = a.group_id
+        WHERE a.user_id = $1 AND b.user_id = $2 LIMIT 1`,
+      [user.id, target],
+    );
+    if (!rows[0]) throw notFound('Kullanıcı bulunamadı.');
+    await pool.query(
+      `INSERT INTO user_blocks (user_id, blocked_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [user.id, target],
+    );
+    return { ok: true };
+  });
+
+  router.delete('/api/me/blocks/:userId', async (ctx) => {
+    const user = await currentUser(ctx);
+    if (isUuid(ctx.params.userId)) {
+      await pool.query(`DELETE FROM user_blocks WHERE user_id = $1 AND blocked_user_id = $2`, [
+        user.id,
+        ctx.params.userId,
+      ]);
+    }
     return { ok: true };
   });
 
@@ -663,7 +710,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
 
   router.post('/api/groups', async (ctx) => {
     const user = await currentUser(ctx);
-    const name = text(ctx.body.name, { field: 'Grup adı', max: 40 });
+    const name = publicName(ctx.body.name, { field: 'Grup adı', max: 40 });
     const playing = ctx.body.playing !== false;
     const groupId = await tx(pool, async (c) => {
       const { rows } = await c.query(
@@ -706,7 +753,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
         await c.query(`UPDATE groups SET ${column} = $1 WHERE id = $2`, [Boolean(ctx.body[key]), ctx.params.id]);
       }
       if (ctx.body.name != null) {
-        const name = text(ctx.body.name, { field: 'Grup adı', max: 40 });
+        const name = publicName(ctx.body.name, { field: 'Grup adı', max: 40 });
         await c.query(`UPDATE groups SET name = $1 WHERE id = $2`, [name, ctx.params.id]);
       }
       if (ctx.body.showScores != null) {
@@ -803,7 +850,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
 
   function playerFields(body, { partial = false } = {}) {
     const out = {};
-    if (!partial || body.name != null) out.name = text(body.name, { field: 'Oyuncu adı', max: 30 });
+    if (!partial || body.name != null) out.name = publicName(body.name, { field: 'Oyuncu adı', max: 30 });
     if (!partial || body.score != null) out.score = int(body.score, { field: 'Puan', min: 1, max: 99 });
     if (!partial || body.role != null) out.role = oneOf(body.role, ROLE_IDS, 'Mevki');
     return out;
@@ -922,6 +969,47 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       await c.query(`UPDATE players SET photo_id = NULL WHERE id = $1`, [ctx.params.pid]);
       await dropPhotoIfUnused(c, rows[0].photo_id);
     });
+  });
+
+  // ---------- şikâyet (App Store 1.2) ----------
+  // Grup görünümünü değiştirmez: mutate()/hub.bump yok, başkaları şikâyet edildiğini görmesin.
+  // Aynı kişi aynı oyuncuyu 24 saatte bir kez şikâyet eder; tekrarı sessizce "alındı" döner.
+  router.post('/api/groups/:id/players/:pid/report', async (ctx) => {
+    const { user, m } = await requireMember(ctx);
+    const reason = oneOf(ctx.body.reason, REPORT_REASONS, 'Şikâyet nedeni');
+    const note = String(ctx.body.note ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (note.length > 300) throw badRequest('Not en fazla 300 karakter olabilir.');
+    await playerInGroup(pool, ctx.params.id, ctx.params.pid);
+    if (m.playerId === ctx.params.pid) throw badRequest('Kendini şikâyet edemezsin.');
+    const created = await tx(pool, async (c) => {
+      // Aynı anda gelen iki istek çift kayıt açmasın.
+      await c.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`report:${user.id}:${ctx.params.pid}`]);
+      const { rows } = await c.query(
+        `SELECT count(*)::int AS n,
+                count(*) FILTER (WHERE player_id = $2)::int AS same
+           FROM reports WHERE reporter_user_id = $1 AND created_at > $3`,
+        [user.id, ctx.params.pid, new Date(Date.now() - REPORT_COOLDOWN_MS)],
+      );
+      if (rows[0].same > 0) return null;
+      if (rows[0].n >= MAX_REPORTS_PER_DAY) throw tooMany();
+      const { rows: inserted } = await c.query(
+        `INSERT INTO reports (group_id, player_id, reported_user_id, reporter_user_id, reason, note)
+         VALUES ($1, $2, (SELECT user_id FROM memberships WHERE player_id = $2 LIMIT 1), $3, $4, $5)
+         RETURNING id, reported_user_id`,
+        [ctx.params.id, ctx.params.pid, user.id, reason, note],
+      );
+      return inserted[0];
+    });
+    if (created) {
+      // Kişisel metin yazılmaz; yalnız kimlikler. İnceleme `reports` tablosundan yapılır.
+      console.warn(
+        `report: id=${created.id} group=${ctx.params.id} player=${ctx.params.pid} ` +
+          `reportedUser=${created.reported_user_id ?? '-'} reporter=${user.id} reason=${reason}`,
+      );
+    }
+    return { ok: true };
   });
 
   // ---------- kurallar ----------
@@ -1111,14 +1199,14 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
   function matchFields(body, { partial }) {
     const out = {};
     if (!partial || body.startsAt !== undefined) out.starts_at = optionalDate(body.startsAt, 'Maç zamanı');
-    if (!partial || body.place !== undefined) out.place = optionalText(body.place, { field: 'Saha', max: 60 });
+    if (!partial || body.place !== undefined) out.place = optionalPublicName(body.place, { field: 'Saha', max: 60 });
     if (!partial || body.capacity !== undefined) {
       out.capacity = int(body.capacity ?? 14, { field: 'Kontenjan', min: 4, max: 30 });
     }
     if (Array.isArray(body.teams)) {
       body.teams.slice(0, 2).forEach((t, i) => {
         const side = i === 0 ? 'a' : 'b';
-        if (t?.name != null) out[`team_${side}_name`] = text(t.name, { field: 'Takım adı', max: 24 });
+        if (t?.name != null) out[`team_${side}_name`] = publicName(t.name, { field: 'Takım adı', max: 24 });
         if (t?.color != null) out[`team_${side}_color`] = oneOf(t.color, COLOR_IDS, 'Takım rengi');
       });
     }
@@ -1170,7 +1258,7 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
       if (!partial || body.weekday !== undefined) out.weekday = int(body.weekday, { field: 'Gün', min: 0, max: 6 });
       if (!partial || body.minute !== undefined) out.minute = int(body.minute, { field: 'Saat', min: 0, max: 1439 });
     }
-    if (!partial || body.place !== undefined) out.place = optionalText(body.place, { field: 'Saha', max: 60 });
+    if (!partial || body.place !== undefined) out.place = optionalPublicName(body.place, { field: 'Saha', max: 60 });
     if (!partial || body.capacity !== undefined) {
       out.capacity = int(body.capacity ?? 14, { field: 'Kontenjan', min: 4, max: 30 });
     }
@@ -1490,17 +1578,15 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
   });
 
   router.get('/api/groups/:id/matches/:mid', async (ctx) => {
-    const { m } = await requireMember(ctx);
+    const { user, m } = await requireMember(ctx);
     const match = await matchInGroup(pool, ctx.params.id, ctx.params.mid);
     const rows = await lineupOf(pool, match.id);
     const ratings = (await ratingAggregates(pool, [match.id])).get(match.id) ?? {};
     const { rows: names } = await pool.query(
-      `SELECT p.id, p.name, p.role, COALESCE(u.photo_id, p.photo_id) AS photo_id
-         FROM players p
-         LEFT JOIN memberships ms ON ms.player_id = p.id
-         LEFT JOIN users u ON u.id = ms.user_id
+      `SELECT p.id, p.name, p.role, ${PLAYER_PHOTO_SQL}
+         FROM players p ${PLAYER_PHOTO_JOINS}
         WHERE p.id = ANY($1::uuid[])`,
-      [rows.map((r) => r.player_id)],
+      [rows.map((r) => r.player_id), user.id],
     );
     const { rows: group } = await pool.query(`SELECT show_scores, self_goals, peer_rating FROM groups WHERE id = $1`, [
       ctx.params.id,

@@ -8,16 +8,55 @@ import { ROLES, ROLE_BY_ID } from '../../lib/constants';
 import { fmtRemaining } from '../../lib/format';
 import { playerInviteText, shareOrCopy } from '../../lib/invite';
 
+import { api } from '../../api/client';
 import { NO_STATS, useGroupStats } from '../../api/useGroupStats';
 
-export function PlayersTab({ group, run }) {
+export function PlayersTab({ group, run, reload }) {
   const toast = useToast();
   const isAdmin = group.me.isAdmin;
   const [query, setQuery] = useState('');
   const [role, setRole] = useState('all');
   const [editing, setEditing] = useState(null); // null | 'new' | player
+  const [viewing, setViewing] = useState(null); // üye bir kartı açtı (salt okunur)
+  const [reportFor, setReportFor] = useState(null);
+  const [blockFor, setBlockFor] = useState(null); // { player, userId }
   const [ruleOpen, setRuleOpen] = useState(false);
   const [photoFor, setPhotoFor] = useState(null);
+  /** Açık pencere eski bir kopyayı tutar; engel gibi değişiklikler güncel kayıttan okunsun. */
+  const fresh = (p) => (p && p !== 'new' ? (group.players.find((x) => x.id === p.id) ?? p) : p);
+  const isMe = (p) => p.id === group.me.playerId;
+
+  /** Şikâyet / engelleme (App Store 1.2): kendin dışındaki her kart için. */
+  function safetyFor(p) {
+    if (!p || p === 'new' || isMe(p)) return null;
+    const userId = group.members.find((x) => x.playerId === p.id)?.userId ?? null;
+    const closeAll = () => {
+      setEditing(null);
+      setViewing(null);
+    };
+    return {
+      blocked: Boolean(p.blocked),
+      // Engelleme hesaba yapılır: hesabı bağlı olmayan kayıt yalnız şikâyet edilir.
+      canBlock: Boolean(userId) && userId !== group.me.userId,
+      onReport: () => {
+        closeAll();
+        setReportFor(p);
+      },
+      onBlock: () => {
+        closeAll();
+        setBlockFor({ player: p, userId });
+      },
+      onUnblock: async () => {
+        try {
+          await api(`/me/blocks/${userId}`, { method: 'DELETE' });
+          await reload();
+          toast(`${p.name} için engel kaldırıldı`);
+        } catch (e) {
+          toast(e.message, { tone: 'error' });
+        }
+      },
+    };
+  }
   // Kartların alt sütunları lig tablosundan: maç, gol, MVP, galibiyet %, arkadaş puanı, seri.
   const statsById = useGroupStats(group);
 
@@ -92,8 +131,8 @@ export function PlayersTab({ group, run }) {
                   type="button"
                   whileHover={{ y: -4 }}
                   whileTap={{ scale: 0.95 }}
-                  disabled={!isAdmin}
-                  onClick={() => setEditing(p)}
+                  disabled={!isAdmin && isMe(p)}
+                  onClick={() => (isAdmin ? setEditing(p) : setViewing(p))}
                   className="rounded-xl disabled:cursor-default"
                   aria-label={isAdmin ? `${p.name} düzenle` : p.name}
                 >
@@ -150,7 +189,8 @@ export function PlayersTab({ group, run }) {
       <PlayerSheet
         key={editing === 'new' ? 'new' : editing?.id ?? 'none'}
         open={Boolean(editing)}
-        player={editing === 'new' ? null : editing}
+        player={editing === 'new' ? null : fresh(editing)}
+        safety={safetyFor(fresh(editing))}
         onClose={() => setEditing(null)}
         onSave={async (body) => {
           if (editing === 'new') {
@@ -205,6 +245,36 @@ export function PlayersTab({ group, run }) {
           toast('Fotoğraf kaldırıldı');
         }}
       />
+      <PlayerViewSheet
+        open={Boolean(viewing)}
+        player={fresh(viewing)}
+        stats={viewing ? (statsById[viewing.id] ?? NO_STATS) : NO_STATS}
+        safety={safetyFor(fresh(viewing))}
+        onClose={() => setViewing(null)}
+      />
+      <ReportSheet
+        key={reportFor?.id ?? 'none'}
+        player={reportFor}
+        onClose={() => setReportFor(null)}
+        onSend={async (body) => {
+          await run('POST', `/players/${reportFor.id}/report`, body);
+          toast('Şikâyetin alındı. 24 saat içinde incelenir.');
+        }}
+      />
+      <BlockSheet
+        target={blockFor}
+        onClose={() => setBlockFor(null)}
+        onConfirm={async () => {
+          await api(`/me/blocks/${blockFor.userId}`, { method: 'PUT' });
+          await reload();
+          toast(`${blockFor.player.name} engellendi`);
+        }}
+        onReport={() => {
+          const p = blockFor.player;
+          setBlockFor(null);
+          setReportFor(p);
+        }}
+      />
       <RuleSheet
         open={ruleOpen}
         onClose={() => setRuleOpen(false)}
@@ -218,7 +288,7 @@ export function PlayersTab({ group, run }) {
   );
 }
 
-function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto, invite, onInvite }) {
+function PlayerSheet({ open, player, safety, onClose, onSave, onDelete, onPhoto, invite, onInvite }) {
   const [form, setForm] = useState({
     name: player?.name ?? '',
     role: player?.role ?? 'her',
@@ -290,6 +360,7 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto, invite,
               )}
             </div>
           )}
+          {safety && <SafetyActions {...safety} />}
         </div>
         <div className="space-y-5">
           <Field label="Ad">
@@ -362,6 +433,172 @@ function PlayerSheet({ open, player, onClose, onSave, onDelete, onPhoto, invite,
           </div>
         </div>
       </form>
+    </Sheet>
+  );
+}
+
+/** Üyenin açtığı kart: düzenleme yok, yalnız şikâyet / engelleme. */
+function PlayerViewSheet({ open, player, stats, safety, onClose }) {
+  return (
+    <Sheet open={open} onClose={onClose} kicker="Oyuncu" title={player?.name ?? ''}>
+      {player && (
+        <div className="flex flex-col items-center gap-4">
+          <PlayerCard player={player} size="lg" stats={stats} />
+          <p className="text-sm text-ink-400">
+            {ROLE_BY_ID[player.role]?.label}
+            {' · '}
+            {player.claimedBy ? `Hesap: ${player.claimedBy}` : 'hesap bağlı değil'}
+          </p>
+          {safety && <SafetyActions {...safety} />}
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+function SafetyActions({ blocked, canBlock, onReport, onBlock, onUnblock }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="w-full rounded-3xl bg-ink-800 p-4">
+      <p className="text-sm font-semibold">Uygunsuz bir şey mi var?</p>
+      <p className="mt-1 text-xs leading-relaxed text-ink-300">
+        Fotoğraf, ad ya da davranış kurallara aykırıysa bildir; 24 saat içinde incelenir.
+        {blocked && ' Bu kişiyi engelledin; fotoğrafını görmüyorsun.'}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button size="sm" variant="danger" className="flex-1" onClick={onReport}>
+          Şikâyet et
+        </Button>
+        {canBlock &&
+          (blocked ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="flex-1"
+              loading={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await onUnblock();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Engeli kaldır
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" icon="lock" className="flex-1" onClick={onBlock}>
+              Engelle
+            </Button>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+const REPORT_REASONS = [
+  { id: 'photo', label: 'Uygunsuz fotoğraf' },
+  { id: 'name', label: 'Uygunsuz isim' },
+  { id: 'abuse', label: 'Taciz veya hakaret' },
+  { id: 'other', label: 'Diğer' },
+];
+const NOTE_MAX = 300;
+
+function ReportSheet({ player, onClose, onSend }) {
+  const [reason, setReason] = useState(null);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function send() {
+    setBusy(true);
+    setError(null);
+    try {
+      await onSend({ reason, note: note.trim() });
+      onClose();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet open={Boolean(player)} onClose={onClose} kicker={player?.name} title="Şikâyet et">
+      <div className="space-y-4">
+        <p className="text-sm text-ink-300">
+          Neden şikâyet ediyorsun? Şikâyet edilen kişiye kimin bildirdiği söylenmez.
+        </p>
+        <div className="grid grid-cols-2 gap-2">
+          {REPORT_REASONS.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              aria-pressed={reason === r.id}
+              onClick={() => setReason(r.id)}
+              className={`min-h-12 rounded-3xl px-3 py-2 text-sm font-medium ${reason === r.id ? 'bg-lime-400 text-ink-950' : 'bg-ink-800'}`}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+        <Field label="Not (isteğe bağlı)" hint={`${note.length}/${NOTE_MAX}`}>
+          <textarea
+            className="field min-h-24 resize-none"
+            value={note}
+            maxLength={NOTE_MAX}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Kısaca ne olduğunu yaz"
+          />
+        </Field>
+        {error && <p className="text-sm text-live">{error}</p>}
+        <Button size="lg" className="w-full" disabled={!reason} loading={busy} onClick={send}>
+          Şikâyeti gönder
+        </Button>
+      </div>
+    </Sheet>
+  );
+}
+
+function BlockSheet({ target, onClose, onConfirm, onReport }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const name = target?.player.name;
+  return (
+    <Sheet open={Boolean(target)} onClose={onClose} kicker={name} title="Engelle">
+      <div className="space-y-4">
+        <p className="leading-relaxed text-ink-200">
+          {name} engellensin mi? Bu kişinin fotoğrafını artık görmezsin; şikâyet etmek istersen ayrıca bildir.
+        </p>
+        <p className="text-sm text-ink-400">Engeli istediğin an kartından kaldırabilirsin.</p>
+        {error && <p className="text-sm text-live">{error}</p>}
+        <div className="flex flex-wrap gap-3">
+          <Button variant="ghost" className="flex-1" onClick={onReport}>
+            Şikâyet et
+          </Button>
+          <Button
+            variant="danger"
+            icon="lock"
+            className="flex-1"
+            loading={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError(null);
+              try {
+                await onConfirm();
+                onClose();
+              } catch (e) {
+                setError(e.message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Engelle
+          </Button>
+        </div>
+      </div>
     </Sheet>
   );
 }

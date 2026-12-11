@@ -1,9 +1,9 @@
 import { IconButton } from '../components/ui';
 import { navigate } from '../hooks/useHashRoute';
+import { CONTACT_EMAIL } from '../lib/constants';
 
 // App Store ve Google Play bu sayfanın adresini ister: https://kadrom.com.tr/#/gizlilik
 // İletişim adresi gerçekten okunan bir kutu olmalı (docs/MOBIL.md).
-const CONTACT_EMAIL = 'destek@kadrom.com.tr';
 const UPDATED = '11 Aralık 2026';
 
 const SECTIONS = [
@@ -21,6 +21,7 @@ const SECTIONS = [
       'Grup ve maç bilgileri: üye olduğun gruplar, oyuncu kaydın (ad, mevki, yöneticinin verdiği güç puanı), maçlara katılım cevapların, kadrolar, skorlar, goller ve maç sonrası verdiğin/aldığın puanlar.',
       'Bildirim belirteci: mobil uygulamada bildirime izin verirsen telefonuna bildirim gönderebilmek için cihaz belirteci (Firebase Cloud Messaging) ve platform (iOS/Android).',
       'Oturum: giriş yaptığında oluşan oturum anahtarının özeti ve süresi.',
+      'Şikâyet ve engelleme: bir oyuncuyu şikâyet edersen nedeni, yazdığın not ve kimin kimi şikâyet ettiği; birini engellersen bu tercih. Şikâyet edilen kişiye kimin şikâyet ettiği söylenmez.',
     ],
   },
   {
@@ -64,6 +65,18 @@ const SECTIONS = [
 
 export function PrivacyScreen() {
   return (
+    <LegalPage
+      title="Gizlilik politikası"
+      updated={UPDATED}
+      sections={SECTIONS}
+      contactLead="Sorun, istek ve silme talepleri için:"
+    />
+  );
+}
+
+/** Oturumsuz açılan metin sayfası düzeni (gizlilik, kullanım koşulları). */
+export function LegalPage({ title, updated, sections, contactLead }) {
+  return (
     <div className="mx-auto min-h-dvh max-w-2xl px-4 pb-16 pt-safe sm:px-6">
       <IconButton
         icon="back"
@@ -72,12 +85,12 @@ export function PrivacyScreen() {
       />
       <div className="mt-8">
         <p className="display-kicker">Kadrom</p>
-        <h1 className="display-lg">Gizlilik politikası</h1>
-        <p className="mt-3 text-sm text-ink-400">Son güncelleme: {UPDATED}</p>
+        <h1 className="display-lg">{title}</h1>
+        <p className="mt-3 text-sm text-ink-400">Son güncelleme: {updated}</p>
       </div>
 
       <div className="mt-8 space-y-8 text-ink-200">
-        {SECTIONS.map((s) => (
+        {sections.map((s) => (
           <section key={s.title}>
             <h2 className="font-display text-2xl font-bold uppercase leading-none text-ink-100">{s.title}</h2>
             {s.body?.map((p) => (
@@ -97,7 +110,7 @@ export function PrivacyScreen() {
         <section>
           <h2 className="font-display text-2xl font-bold uppercase leading-none text-ink-100">İletişim</h2>
           <p className="mt-3 leading-relaxed">
-            Sorun, istek ve silme talepleri için:{' '}
+            {contactLead}{' '}
             <a className="text-lime-400 underline underline-offset-4" href={`mailto:${CONTACT_EMAIL}`}>
               {CONTACT_EMAIL}
             </a>

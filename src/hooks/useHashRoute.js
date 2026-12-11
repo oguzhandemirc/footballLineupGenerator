@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 //   #/g/<id>/gecmis/<maç>  maç ayrıntısı (puanlama bildirimi açar)
 //   #/g/<id>/mac/<maç>     "sonucu gir" bildirimi; Maç sekmesinde o maç seçili açılır
 //   #/gizlilik         gizlilik politikası (oturumsuz)
+//   #/kosullar         kullanım koşulları (oturumsuz)
 
 function parse() {
   const parts = window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -16,6 +17,7 @@ function parse() {
     return { name: 'group', groupId: parts[1], tab: parts[2] ?? 'mac', item: parts[3] ?? null };
   }
   if (parts[0] === 'gizlilik') return { name: 'privacy' };
+  if (parts[0] === 'kosullar') return { name: 'terms' };
   return { name: 'home' };
 }
 

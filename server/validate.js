@@ -1,4 +1,5 @@
 import { badRequest } from './http.js';
+import { isProfane } from './profanity.js';
 
 export const ROLE_IDS = ['kaleci', 'defans', 'hucum', 'her'];
 export const COLOR_IDS = ['turuncu', 'beyaz', 'sari', 'mavi', 'kirmizi', 'siyah'];
@@ -19,6 +20,21 @@ export function optionalText(value, { field, max = 60 }) {
   return text(value, { field, min: 0, max });
 }
 
+export const NAME_NOT_ALLOWED = 'Bu ad uygun değil. Başka bir ad yaz.';
+
+/** Text other people see (display, player, group, team names): also passes the profanity filter. */
+export function publicName(value, opts) {
+  const v = text(value, opts);
+  if (isProfane(v)) throw badRequest(NAME_NOT_ALLOWED);
+  return v;
+}
+
+export function optionalPublicName(value, opts) {
+  const v = optionalText(value, opts);
+  if (v && isProfane(v)) throw badRequest(NAME_NOT_ALLOWED);
+  return v;
+}
+
 export function int(value, { field, min, max }) {
   const n = Number(value);
   if (!Number.isInteger(n) || n < min || n > max) {
@@ -37,6 +53,7 @@ export function username(value) {
   if (!/^[a-zA-Z0-9_.]{3,24}$/.test(v)) {
     throw badRequest('Kullanıcı adı 3-24 karakter olmalı; harf, rakam, nokta ve alt çizgi kullanabilirsin.');
   }
+  if (isProfane(v)) throw badRequest(NAME_NOT_ALLOWED);
   return v;
 }
 

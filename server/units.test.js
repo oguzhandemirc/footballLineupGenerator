@@ -5,6 +5,8 @@ import { computeStats, effectiveScore, pickMvp } from './stats.js';
 import { nextOccurrence, weeklyPartsOf } from './schedules.js';
 import { parsePhoto } from './photos.js';
 import { parseRange } from './http.js';
+import { isProfane } from './profanity.js';
+import { NAME_NOT_ALLOWED, optionalPublicName, publicName, username } from './validate.js';
 
 describe('davet kodu', () => {
   it('karışabilecek karakter içermez', () => {
@@ -172,5 +174,26 @@ describe('parça isteği (video için)', () => {
     expect(parseRange('bytes=200-', 100)).toBe('invalid');
     expect(parseRange('bytes=5-1', 100)).toBe('invalid');
     expect(parseRange('items=0-1', 100)).toBe('invalid');
+  });
+});
+
+describe('uygunsuz ad süzgeci', () => {
+  it('bütün kelime olarak, Türkçe ve İngilizce, büyük/küçük harf fark etmeden yakalar', () => {
+    for (const bad of ['Orospu', 'SİKTİR git', 'SIKTIR', 'ali_amk', 'Piç Kurusu', 'AMINA', 'fuck you', 'Bitch FC', 'göt'])
+      expect(isProfane(bad)).toBe(true);
+  });
+
+  it('normal adların içindeki harf dizilerine takılmaz', () => {
+    for (const ok of ['Sikke', 'Amcaoğlu', 'Scunthorpe', 'Gotham', 'Piçmen', 'Burak', 'Sıkı Defans', 'Kara Kartallar', 'Shitake', ''])
+      expect(isProfane(ok)).toBe(false);
+  });
+
+  it('ad doğrulayıcıları reddeder', () => {
+    expect(() => publicName('Orospu FC', { field: 'Takım adı' })).toThrow(NAME_NOT_ALLOWED);
+    expect(publicName('  Yıldızlar  ', { field: 'Takım adı' })).toBe('Yıldızlar');
+    expect(() => optionalPublicName('yarrak sahası', { field: 'Saha' })).toThrow(NAME_NOT_ALLOWED);
+    expect(optionalPublicName(null, { field: 'Saha' })).toBe('');
+    expect(() => username('kral_amk')).toThrow(NAME_NOT_ALLOWED);
+    expect(username('sikke.ali')).toBe('sikke.ali');
   });
 });

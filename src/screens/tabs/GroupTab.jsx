@@ -4,6 +4,7 @@ import { useAuth } from '../../api/AuthContext';
 import { api } from '../../api/client';
 import { DateTimeField } from '../../components/DateTimePicker';
 import { DeleteAccountButton } from '../../components/DeleteAccount';
+import { LegalLinks } from '../../components/LegalLinks';
 import { PhotoSheet } from '../../components/PhotoPicker';
 import { Schedules } from './Schedules';
 import { PlayerCard } from '../../components/PlayerCard';
@@ -239,11 +240,7 @@ export function GroupTab({ group, run, reload }) {
           Çıkış yap
         </Button>
         <DeleteAccountButton className="w-full" />
-        <p className="pt-2 text-center text-sm text-ink-400">
-          <a href="#/gizlilik" className="underline underline-offset-4 hover:text-ink-200">
-            Gizlilik politikası
-          </a>
-        </p>
+        <LegalLinks className="justify-center pt-2 text-center" />
       </section>
 
       <InviteSheet

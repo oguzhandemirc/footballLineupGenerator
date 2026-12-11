@@ -9,6 +9,7 @@ import { ROLES } from '../lib/constants';
 import { fmtKickoff } from '../lib/format';
 import { normalizeCode } from '../lib/invite';
 import { DeleteAccountButton } from '../components/DeleteAccount';
+import { LegalLinks } from '../components/LegalLinks';
 
 export function HomeScreen() {
   const { user, groups, signOut, refresh } = useAuth();
@@ -99,11 +100,7 @@ export function HomeScreen() {
           </Button>
           <DeleteAccountButton size="sm" />
         </div>
-        <p className="mt-4 text-sm text-ink-400">
-          <a href="#/gizlilik" className="underline underline-offset-4 hover:text-ink-200">
-            Gizlilik politikası
-          </a>
-        </p>
+        <LegalLinks className="mt-4" />
       </section>
 
       <CreateGroupSheet

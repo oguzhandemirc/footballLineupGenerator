@@ -907,3 +907,133 @@ describe('hesabı silme', () => {
     expect(v.me.isAdmin).toBe(true);
   });
 });
+
+describe('kullanıcı içeriği: şikâyet, engelleme, uygunsuz ad (App Store 1.2)', () => {
+  const webp =
+    'data:image/webp;base64,UklGRkAAAABXRUJQVlA4IDQAAADwAQCdASoBAAEAAQAcJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAAAAAAAAA==';
+  let owner;
+  let rude;
+  let viewer;
+  let gid;
+  let pid; // displayName → playerId
+  let uid; // displayName → userId
+
+  beforeAll(async () => {
+    owner = await register('ugc_kurucu');
+    rude = await register('ugc_kaba');
+    viewer = await register('ugc_bakan');
+    gid = (await api('POST', '/api/groups', { token: owner, body: { name: 'Pazar Maçı' } })).data.id;
+    const inv = (await api('POST', `/api/groups/${gid}/invites`, { token: owner, body: { ttlMinutes: 60 } })).data;
+    for (const t of [rude, viewer]) await api('POST', `/api/invites/${inv.code}/join`, { token: t, body: { role: 'her' } });
+    const v = (await api('GET', `/api/groups/${gid}`, { token: owner })).data;
+    pid = Object.fromEntries(v.members.map((x) => [x.displayName, x.playerId]));
+    uid = Object.fromEntries(v.members.map((x) => [x.displayName, x.userId]));
+  });
+
+  it('üye bir oyuncuyu şikâyet eder; 24 saatte tekrarı yeni kayıt açmaz; kendini şikâyet edemez', async () => {
+    const report = (token, playerId, body) =>
+      api('POST', `/api/groups/${gid}/players/${playerId}/report`, { token, body });
+    expect((await report(viewer, pid.ugc_kaba, { reason: 'yok' })).status).toBe(400);
+    expect((await report(viewer, pid.ugc_kaba, { reason: 'other', note: 'x'.repeat(301) })).status).toBe(400);
+    expect((await report(viewer, pid.ugc_bakan, { reason: 'other' })).status).toBe(400);
+    const outsider = await register('ugc_disari');
+    expect((await report(outsider, pid.ugc_kaba, { reason: 'photo' })).status).toBe(404);
+
+    const ok = await report(viewer, pid.ugc_kaba, { reason: 'photo', note: '  uygunsuz   selfie ' });
+    expect(ok.status).toBe(200);
+    expect(ok.data).toEqual({ ok: true });
+    expect((await report(viewer, pid.ugc_kaba, { reason: 'abuse' })).status).toBe(200);
+    // Yönetici de şikâyet edebilir; ayrı kayıt.
+    expect((await report(owner, pid.ugc_kaba, { reason: 'name' })).status).toBe(200);
+
+    const { rows } = await pool.query(
+      `SELECT reporter_user_id, reported_user_id, reason, note, resolved_at FROM reports
+        WHERE player_id = $1 ORDER BY created_at`,
+      [pid.ugc_kaba],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      reporter_user_id: uid.ugc_bakan,
+      reported_user_id: uid.ugc_kaba,
+      reason: 'photo',
+      note: 'uygunsuz selfie',
+      resolved_at: null,
+    });
+    expect(rows[1]).toMatchObject({ reporter_user_id: uid.ugc_kurucu, reason: 'name' });
+  });
+
+  it('engelleyen, engellenenin fotoğrafını grup görünümünde ve maç ayrıntısında görmez; başkaları görür', async () => {
+    const photoId = (await api('PUT', '/api/me/photo', { token: rude, body: { image: webp } })).data.user.photoId;
+    const mid = (await api('POST', `/api/groups/${gid}/matches`, { token: owner, body: {} })).data.matches[0].id;
+    await api('PUT', `/api/groups/${gid}/matches/${mid}/lineup`, {
+      token: owner,
+      body: {
+        lineup: {
+          teams: [
+            { name: 'A', color: 'mavi', slots: { gk: [pid.ugc_kaba], def: [], att: [] } },
+            { name: 'B', color: 'sari', slots: { gk: [pid.ugc_bakan], def: [], att: [] } },
+          ],
+          meta: {},
+        },
+      },
+    });
+    const card = async (token) =>
+      (await api('GET', `/api/groups/${gid}`, { token })).data.players.find((p) => p.id === pid.ugc_kaba);
+    const detailPhoto = async (token) =>
+      (await api('GET', `/api/groups/${gid}/matches/${mid}`, { token })).data.players.find((p) => p.id === pid.ugc_kaba)
+        .photoId;
+
+    expect(await card(viewer)).toMatchObject({ photoId, blocked: false });
+
+    expect((await api('PUT', `/api/me/blocks/${uid.ugc_bakan}`, { token: viewer })).status).toBe(400);
+    expect((await api('PUT', '/api/me/blocks/bozuk', { token: viewer })).status).toBe(404);
+    const stranger = await register('ugc_yabanci');
+    const strangerId = (await api('GET', '/api/me', { token: stranger })).data.user.id;
+    expect((await api('PUT', `/api/me/blocks/${strangerId}`, { token: viewer })).status).toBe(404);
+
+    expect((await api('PUT', `/api/me/blocks/${uid.ugc_kaba}`, { token: viewer })).status).toBe(200);
+    expect((await api('PUT', `/api/me/blocks/${uid.ugc_kaba}`, { token: viewer })).status).toBe(200); // tekrar: sorun yok
+    expect(await card(viewer)).toMatchObject({ photoId: null, blocked: true });
+    expect(await detailPhoto(viewer)).toBeNull();
+    expect(JSON.stringify((await api('GET', `/api/groups/${gid}`, { token: viewer })).data)).not.toContain(photoId);
+    // Engellemeyenler görmeye devam eder.
+    expect(await card(owner)).toMatchObject({ photoId, blocked: false });
+    expect(await detailPhoto(owner)).toBe(photoId);
+
+    expect((await api('DELETE', `/api/me/blocks/${uid.ugc_kaba}`, { token: viewer })).status).toBe(200);
+    expect(await card(viewer)).toMatchObject({ photoId, blocked: false });
+    expect(await detailPhoto(viewer)).toBe(photoId);
+  });
+
+  it('uygunsuz adlar reddedilir: kullanıcı, görünen ad, grup, oyuncu, takım', async () => {
+    const msg = 'Bu ad uygun değil. Başka bir ad yaz.';
+    const reg = await api('POST', '/api/auth/register', {
+      body: { username: 'temiz_ad', password: 'gizli123', displayName: 'Orospu Çocuğu' },
+    });
+    expect(reg.status).toBe(400);
+    expect(reg.data.error).toBe(msg);
+    expect(
+      (await api('POST', '/api/auth/register', { body: { username: 'kral_amk', password: 'gizli123' } })).status,
+    ).toBe(400);
+    expect((await api('PATCH', '/api/me', { token: rude, body: { displayName: 'SİKTİR' } })).status).toBe(400);
+    expect((await api('POST', '/api/groups', { token: owner, body: { name: 'Fuck FC' } })).status).toBe(400);
+    expect((await api('PATCH', `/api/groups/${gid}`, { token: owner, body: { name: 'piç takımı' } })).status).toBe(400);
+    const p = await api('POST', `/api/groups/${gid}/players`, {
+      token: owner,
+      body: { name: 'Yavşak', score: 60, role: 'her' },
+    });
+    expect(p.status).toBe(400);
+    expect(p.data.error).toBe(msg);
+    expect(
+      (await api('POST', `/api/groups/${gid}/matches`, {
+        token: owner,
+        body: { teams: [{ name: 'Göt Kalesi', color: 'mavi' }] },
+      })).status,
+    ).toBe(400);
+    // Harfleri içeren normal adlar geçer.
+    expect(
+      (await api('POST', `/api/groups/${gid}/players`, { token: owner, body: { name: 'Sikke Ali', score: 60, role: 'her' } }))
+        .status,
+    ).toBe(200);
+  });
+});

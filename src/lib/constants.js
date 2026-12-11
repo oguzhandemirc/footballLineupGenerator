@@ -27,3 +27,6 @@ export const MIN_PLAYERS = 4;
 export const MAX_PLAYERS = 24;
 export const MIN_SCORE = 1;
 export const MAX_SCORE = 99;
+
+// Destek kutusu: gizlilik, kullanım koşulları ve uygulama içi iletişim bağlantıları.
+export const CONTACT_EMAIL = 'destek@kadrom.com.tr';

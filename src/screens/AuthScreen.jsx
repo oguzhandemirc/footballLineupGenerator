@@ -2,6 +2,7 @@ import { motion } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../api/AuthContext';
 import { api } from '../api/client';
+import { LegalLinks } from '../components/LegalLinks';
 import { LoginHero } from '../components/LoginHero';
 import { Button, Field, Icon, Segmented } from '../components/ui';
 import { fmtRemaining } from '../lib/format';
@@ -132,12 +133,21 @@ export function AuthScreen({ inviteCode }) {
           <Button type="submit" size="lg" className="w-full" loading={busy}>
             {mode === 'register' ? 'Hesap aç' : 'Giriş yap'}
           </Button>
+          {mode === 'register' && (
+            <p className="text-center text-xs leading-relaxed text-ink-400">
+              Hesap açarak{' '}
+              <a href="#/kosullar" className="text-ink-200 underline underline-offset-4">
+                Kullanım koşullarını
+              </a>{' '}
+              ve{' '}
+              <a href="#/gizlilik" className="text-ink-200 underline underline-offset-4">
+                Gizlilik politikasını
+              </a>{' '}
+              kabul edersin.
+            </p>
+          )}
         </form>
-        <p className="mt-4 text-center text-sm text-ink-400">
-          <a href="#/gizlilik" className="underline underline-offset-4 hover:text-ink-200">
-            Gizlilik politikası
-          </a>
-        </p>
+        <LegalLinks className="mt-4 justify-center text-center" />
       </div>
     </div>
   );
