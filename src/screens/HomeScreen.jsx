@@ -8,13 +8,14 @@ import { navigate } from '../hooks/useHashRoute';
 import { ROLES } from '../lib/constants';
 import { fmtKickoff } from '../lib/format';
 import { normalizeCode } from '../lib/invite';
+import { DeleteAccountButton } from '../components/DeleteAccount';
 
 export function HomeScreen() {
   const { user, groups, signOut, refresh } = useAuth();
   const [sheet, setSheet] = useState(null);
 
   return (
-    <div className="mx-auto min-h-dvh max-w-3xl px-4 pb-16 pt-5 sm:px-6">
+    <div className="mx-auto min-h-dvh max-w-3xl px-4 pb-16 pt-safe sm:px-6">
       <header className="flex items-center justify-between">
         <span className="grid h-12 w-12 place-items-center rounded-full bg-lime-400 text-ink-950">
           <Icon name="ball" size={26} />
@@ -87,6 +88,23 @@ export function HomeScreen() {
           ))}
         </ul>
       )}
+
+      <section className="mt-16 border-t border-ink-800 pt-6" aria-label="Hesap">
+        <p className="text-sm text-ink-400">
+          <span className="text-ink-200">{user?.displayName}</span> olarak giriş yaptın (@{user?.username}).
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" icon="logout" onClick={signOut}>
+            Çıkış yap
+          </Button>
+          <DeleteAccountButton size="sm" />
+        </div>
+        <p className="mt-4 text-sm text-ink-400">
+          <a href="#/gizlilik" className="underline underline-offset-4 hover:text-ink-200">
+            Gizlilik politikası
+          </a>
+        </p>
+      </section>
 
       <CreateGroupSheet
         open={sheet === 'create'}

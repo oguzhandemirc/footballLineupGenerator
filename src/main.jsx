@@ -9,5 +9,8 @@ import '@fontsource/barlow/600.css';
 import '@fontsource/barlow/700.css';
 import './index.css';
 import App from './App.jsx';
+import { initNative } from './api/native';
+
+initNative();
 
 createRoot(document.getElementById('root')).render(<App />);

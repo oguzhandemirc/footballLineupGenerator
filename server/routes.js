@@ -40,6 +40,7 @@ import {
 const SESSION_MS = 90 * 24 * 60 * 60 * 1000;
 const MAX_OPEN_MATCHES = 8;
 const MAX_SCHEDULES = 7;
+const DEVICE_PLATFORMS = ['ios', 'android', 'web'];
 /** PATCH /groups/:id alanı → groups sütunu. Yalnız kurucu değiştirir. */
 const SETTING_COLUMNS = {
   selfGoals: 'self_goals',
@@ -525,6 +526,72 @@ export function registerRoutes(router, { pool, hub, limits = {} }) {
     const displayName = text(ctx.body.displayName, { field: 'Görünen ad', max: 30 });
     await pool.query(`UPDATE users SET display_name = $1 WHERE id = $2`, [displayName, user.id]);
     return { user: publicUser({ ...user, displayName }) };
+  });
+
+  // ---------- push bildirimi alacak cihazlar (mobil uygulama) ----------
+
+  router.post('/api/me/devices', async (ctx) => {
+    const user = await currentUser(ctx);
+    const token = String(ctx.body.token ?? '').trim();
+    if (!token || token.length > 4096 || /\s/.test(token)) throw badRequest('Cihaz belirteci geçersiz.');
+    const platform = oneOf(ctx.body.platform, DEVICE_PLATFORMS, 'Platform');
+    // Aynı telefonda başka hesapla girilirse belirteç yeni hesaba geçer.
+    await pool.query(
+      `INSERT INTO devices (token, user_id, platform) VALUES ($1, $2, $3)
+       ON CONFLICT (token) DO UPDATE SET user_id = $2, platform = $3, last_seen_at = now()`,
+      [token, user.id, platform],
+    );
+    return { ok: true };
+  });
+
+  router.delete('/api/me/devices/:token', async (ctx) => {
+    const user = await currentUser(ctx);
+    await pool.query(`DELETE FROM devices WHERE token = $1 AND user_id = $2`, [ctx.params.token, user.id]);
+    return { ok: true };
+  });
+
+  // ---------- hesabı silme (App Store kuralı) ----------
+  // Kurduğu gruplar: başka üye varsa en eski yöneticiye (yoksa en eski üyeye) devredilir, yoksa grup silinir.
+  // Oyuncu kayıtları gruplarda hesapsız oyuncu olarak kalır; maç geçmişi bozulmaz.
+  // Oturumlar, cihazlar, üyelikler (CASCADE) ve hesabın fotoğrafı silinir.
+  router.delete('/api/me', async (ctx) => {
+    const user = await currentUser(ctx);
+    if (!authLimit(`delete:${user.id}`)) throw tooMany();
+    const { rows } = await pool.query(`SELECT pass_hash FROM users WHERE id = $1`, [user.id]);
+    if (!verifyPassword(String(ctx.body.password ?? ''), rows[0].pass_hash)) {
+      // 401 değil: istemci 401'i "oturum düştü" sayıp çıkış yapar.
+      throw new HttpError(403, 'Şifre yanlış. Hesabını silmek için şu anki şifreni yaz.', 'wrong_password');
+    }
+    await tx(pool, async (c) => {
+      const { rows: owned } = await c.query(`SELECT id FROM groups WHERE owner_id = $1 FOR UPDATE`, [user.id]);
+      for (const g of owned) {
+        const { rows: next } = await c.query(
+          `SELECT user_id FROM memberships WHERE group_id = $1 AND user_id <> $2
+            ORDER BY (role = 'admin') DESC, joined_at, user_id LIMIT 1`,
+          [g.id, user.id],
+        );
+        if (next[0]) {
+          await c.query(`UPDATE groups SET owner_id = $1 WHERE id = $2`, [next[0].user_id, g.id]);
+          await c.query(`UPDATE memberships SET role = 'admin' WHERE group_id = $1 AND user_id = $2`, [
+            g.id,
+            next[0].user_id,
+          ]);
+        } else {
+          await c.query(`DELETE FROM groups WHERE id = $1`, [g.id]);
+        }
+      }
+      // Açtığı davetler geçerli kalsın: oluşturan olarak grubun (yeni) kurucusu yazılır.
+      await c.query(
+        `UPDATE invites i SET created_by = g.owner_id FROM groups g
+          WHERE g.id = i.group_id AND i.created_by = $1`,
+        [user.id],
+      );
+      const { rows: groups } = await c.query(`SELECT group_id FROM memberships WHERE user_id = $1`, [user.id]);
+      await c.query(`DELETE FROM users WHERE id = $1`, [user.id]);
+      await dropPhotoIfUnused(c, user.photoId);
+      for (const g of groups) await hub.bump(c, g.group_id);
+    });
+    return { ok: true };
   });
 
   // ---------- fotoğraflar ----------

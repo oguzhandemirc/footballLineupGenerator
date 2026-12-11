@@ -18,6 +18,7 @@ Paket yöneticisi **pnpm**. Node ≥ 20. Yerelde PostgreSQL gerekir (Homebrew `p
 | Test (birim + uçtan uca API) | `pnpm test` |
 | Lint | `pnpm lint` |
 | Üretim | `pnpm build && pnpm start` (sunucu `dist/`'i de sunar) |
+| Mobil projeleri güncelle / aç | `pnpm cap:sync`, `pnpm cap:ios`, `pnpm cap:android` (ayrıntı `docs/MOBIL.md`) |
 
 Ortam değişkenleri `.env.example` içinde. `DATABASE_URL` yoksa `postgres://localhost/kadrom`; testler `TEST_DATABASE_URL` (varsayılan `kadrom_test`) kullanır ve **her çalıştırmada o veritabanının şemasını siler**.
 
@@ -32,15 +33,18 @@ server/
   hub.js          canlı güncelleme: Postgres LISTEN/NOTIFY → SSE
   invites.js      davet kodu durum/süre kuralları (saf)
   stats.js        lig tablosu, maçın oyuncusu, en iyi ikili (saf)
+  push.js         FCM HTTP v1 gönderici (JWT node:crypto ile; ayar yoksa kapalı)
+  notify.js       maç sonrası bildirim planı (saf) + dakikalık iş
   security.js     scrypt şifre, oturum belirteci, davet kodu, hız sınırı
   validate.js     girdi doğrulama (Türkçe hata mesajları)
   migrations/     sıralı .sql dosyaları (schema_migrations tablosu izler)
 src/
-  api/            fetch istemcisi, AuthContext, useGroup (SSE ile canlı grup verisi)
+  api/            fetch istemcisi, AuthContext, useGroup (SSE ile canlı grup verisi), native.js (Capacitor köprüsü)
   lib/            balance.js (kura algoritması), lineup.js (diziliş/takas), share.js, format.js, teamNames.js
   components/     PlayerCard (FIFA kartı), Pitch (dnd-kit saha), match.jsx (bilet, skor, form), art.jsx (SVG sahneler), ui/
   screens/        AuthScreen, HomeScreen, InviteScreen, GroupScreen + tabs/ (Maç, Kadro, Geçmiş, Tablo, Grup)
-scripts/          dev.js, migrate.js, seed-demo.js
+scripts/          dev.js, migrate.js, seed-demo.js, sounds.js (bildirim sesi), brand-assets.mjs (simge kaynakları)
+ios/, android/    Capacitor projeleri; assets/ simge ve açılış ekranı kaynakları
 ```
 
 ## İş kuralları (değiştirirken testleri de güncelle)
@@ -59,6 +63,9 @@ scripts/          dev.js, migrate.js, seed-demo.js
 - **Puanlama:** yalnız o maçta oynayanlar, 7 gün içinde, başkasına 1-10. Kendine puan veremez (sunucu + DB `CHECK`). Arayüz yalnız ortalamayı gösterir. Maçın oyuncusu = en az 2 oy almış en yüksek ortalama.
 - **Maç kuralları (`groups.self_goals`, `peer_rating`, `dynamic_score`; görünümde `settings`):** yalnız kurucu değiştirir (`PATCH /groups/:id`, kurucu olmayan yöneticiye 403); Grup sekmesinde herkes görür. `self_goals`: kadrodaki oyuncu 7 gün içinde yalnız kendi golünü yazar (`PUT /matches/:mid/my-goals`; takım toplamı skoru aşamaz, yönetici yine her şeyi düzeltir). `peer_rating` kapalıysa puanlama 409, `pendingRating` yok, puanlama arayüzü gizli. `dynamic_score` (puanlama açıkken): `players.score` yöneticinin temel puanı; güncel güç okurken `effectiveScore` ile hesaplanır (`server/stats.js`: son 8 maçta ≥2 oy alınanlar, ağırlık min(0.5, 0.1·n)). Görünümde `score` = güncel güç (kura, kart, kadro anlık puanı bunu kullanır), `baseScore` yalnız yöneticiye.
 - **Oyuncu silme = arşivleme:** geçmiş maçlarda adı kalır.
+- **Mobil uygulama (`docs/MOBIL.md`):** Capacitor 8, `tr.com.kadrom.app`; uygulama canlı siteyi yükler (`server.url`, geliştirmede `CAP_SERVER_URL`), arayüz düzeltmesi mağaza beklemez. Yerel kod yalnız `src/api/native.js` içinde ve yalnız `Capacitor.isNativePlatform()` iken çalışır; eklentiler `registerPlugin` ile adıyla alınır (firebase JS SDK web paketine girmesin). `ios/`, `android/` Firebase dosyaları olmadan da derlenir. Yerel değişiklikten sonra `pnpm cap:sync`.
+- **Push (`server/push.js`, `server/notify.js`):** FCM HTTP v1, hizmet hesabı `FCM_SERVICE_ACCOUNT_B64`; yoksa gönderim kapalı (uyarı yazar, gerisi çalışır). Cihazlar `devices` (`POST/DELETE /api/me/devices`; çıkışta istemci siler, `UNREGISTERED`/404'te sunucu siler). Dakikada bir `runNotifications`: `rate` (sonuçtan 20 dk sonra), `rate_reminder` (24 saat), `result` (başlamadan 100 dk sonra hâlâ açık maç, yöneticilere); `notifications_sent` ile her biri bir kez, 6 saatten geç kalan gönderilmez. Kime gideceği saf `planNotifications`. Bildirim `data.path` hash yolunu taşır (`/g/<grup>/gecmis/<maç>` maç penceresini açar). Ses `kadrom_whistle` (iOS `.caf`, Android kanal `kadrom_mac`; `scripts/sounds.js`).
+- **Hesap silme (`DELETE /api/me`, şifreyle):** kurduğu gruplar en eski yöneticiye (yoksa en eski üyeye) devredilir, üye yoksa grup silinir; açtığı davetler yeni kurucuya geçer; oyuncu kayıtları hesapsız oyuncu olarak kalır; oturum, cihaz, fotoğraf silinir. Yanlış şifre 403 (401 istemciyi çıkışa atar). Gizlilik sayfası oturumsuz `#/gizlilik`.
 
 ## Kodlama kuralları
 

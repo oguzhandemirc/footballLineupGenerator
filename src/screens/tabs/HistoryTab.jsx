@@ -6,6 +6,7 @@ import { ScoreHero } from '../../components/match';
 import { Pitch } from '../../components/Pitch';
 import { Button, Empty, Icon, Segmented, Sheet, Spinner, TeamBadge, useToast } from '../../components/ui';
 import { fmtDateShort, fmtDay, fmtRemaining, fmtWeekday } from '../../lib/format';
+import { play } from '../../lib/sound';
 import { Stepper } from './MatchTab';
 
 export function HistoryTab({ group, openMatch }) {
@@ -161,17 +162,7 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
       ) : (
         <div className="space-y-5">
           <ScoreHero teams={m.teams} scoreA={m.scoreA} scoreB={m.scoreB}>
-            {m.mvp && (
-              <div className="flex items-center justify-center gap-3 rounded-3xl bg-ink-800 p-3">
-                <TrophyArt className="h-12 w-12" />
-                <div>
-                  <p className="text-xs text-ink-400">Maçın oyuncusu</p>
-                  <p className="font-display text-2xl font-extrabold uppercase leading-none text-lime-400">
-                    {playersById[m.mvp]?.name}
-                  </p>
-                </div>
-              </div>
-            )}
+            {m.mvp && <MvpReveal key={`${m.id}-${m.mvp}`} matchId={m.id} mvpId={m.mvp} name={playersById[m.mvp]?.name} />}
           </ScoreHero>
 
           {m.canSetGoals && <MyGoals key={`${m.id}-${m.myGoals}`} m={m} run={run} />}
@@ -270,6 +261,7 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
                   setBusy(true);
                   try {
                     await run('PUT', `/matches/${m.id}/ratings`, { ratings: draft });
+                    play('success');
                     toast('Puanların kaydedildi');
                     setTab('puanlar');
                   } finally {
@@ -284,6 +276,52 @@ export function MatchDetailSheet({ groupId, matchId, onClose, run, version }) {
         </div>
       )}
     </Sheet>
+  );
+}
+
+// Maçın oyuncusu bu cihazda ilk kez görüldüğünde kupa sahneye çıkar ve fanfar çalar; sonra sessiz.
+const MVP_SEEN_KEY = 'kadrom:mvp-seen';
+function mvpSeenList() {
+  try {
+    const list = JSON.parse(window.localStorage.getItem(MVP_SEEN_KEY) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+function markMvpSeen(key) {
+  try {
+    window.localStorage.setItem(MVP_SEEN_KEY, JSON.stringify([...mvpSeenList().filter((k) => k !== key), key].slice(-50)));
+  } catch {
+    // depolama kapalıysa her açılışta yeniden gösterilir; zararsız
+  }
+}
+
+function MvpReveal({ matchId, mvpId, name }) {
+  const seenKey = `${matchId}:${mvpId}`;
+  const [fresh] = useState(() => !mvpSeenList().includes(seenKey));
+  useEffect(() => {
+    if (fresh && play('mvp', { delay: 0.3 })) markMvpSeen(seenKey);
+  }, [fresh, seenKey]);
+  return (
+    <motion.div
+      className="flex items-center justify-center gap-3 rounded-3xl bg-ink-800 p-3"
+      initial={fresh ? { opacity: 0, scale: 0.8, y: 8 } : false}
+      animate={{ opacity: 1, scale: 1, y: 0 }}
+      transition={{ type: 'spring', stiffness: 260, damping: 16, delay: 0.3 }}
+    >
+      <motion.div
+        initial={fresh ? { rotate: -18, scale: 0.4 } : false}
+        animate={{ rotate: 0, scale: 1 }}
+        transition={{ type: 'spring', stiffness: 300, damping: 10, delay: 0.4 }}
+      >
+        <TrophyArt className="h-12 w-12" />
+      </motion.div>
+      <div>
+        <p className="text-xs text-ink-400">Maçın oyuncusu</p>
+        <p className="font-display text-2xl font-extrabold uppercase leading-none text-lime-400">{name}</p>
+      </div>
+    </motion.div>
   );
 }
 
@@ -304,6 +342,7 @@ function MyGoals({ m, run }) {
     setBusy(true);
     try {
       await run('PUT', `/matches/${m.id}/my-goals`, { goals: value });
+      play(value ? 'goal' : 'success');
       toast(value ? `${value} golün kaydedildi` : 'Gol yok olarak kaydedildi');
     } catch {
       // hata mesajını run zaten gösterdi
@@ -322,7 +361,16 @@ function MyGoals({ m, run }) {
           {fmtRemaining(m.rateUntil)}.
         </p>
       </div>
-      <Stepper value={value} min={0} max={Math.max(max, value)} onChange={setValue} suffix="gol" />
+      <Stepper
+        value={value}
+        min={0}
+        max={Math.max(max, value)}
+        onChange={(v) => {
+          if (v !== value) play('tap');
+          setValue(v);
+        }}
+        suffix="gol"
+      />
       <Button className="w-full" icon="ball" loading={busy} disabled={value === (m.myGoals ?? 0)} onClick={save}>
         Golümü kaydet
       </Button>

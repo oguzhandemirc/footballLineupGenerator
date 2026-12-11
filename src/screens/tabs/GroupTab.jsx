@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../api/AuthContext';
 import { api } from '../../api/client';
 import { DateTimeField } from '../../components/DateTimePicker';
+import { DeleteAccountButton } from '../../components/DeleteAccount';
 import { PhotoSheet } from '../../components/PhotoPicker';
 import { Schedules } from './Schedules';
 import { PlayerCard } from '../../components/PlayerCard';
@@ -237,6 +238,12 @@ export function GroupTab({ group, run, reload }) {
         <Button variant="outline" className="w-full" icon="logout" onClick={signOut}>
           Çıkış yap
         </Button>
+        <DeleteAccountButton className="w-full" />
+        <p className="pt-2 text-center text-sm text-ink-400">
+          <a href="#/gizlilik" className="underline underline-offset-4 hover:text-ink-200">
+            Gizlilik politikası
+          </a>
+        </p>
       </section>
 
       <InviteSheet

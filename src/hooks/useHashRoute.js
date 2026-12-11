@@ -5,11 +5,17 @@ import { useEffect, useState } from 'react';
 //   #/                 gruplarım
 //   #/davet/K7MQ2P     davet
 //   #/g/<id>/<sekme>   grup
+//   #/g/<id>/gecmis/<maç>  maç ayrıntısı (puanlama bildirimi açar)
+//   #/g/<id>/mac/<maç>     "sonucu gir" bildirimi; Maç sekmesinde o maç seçili açılır
+//   #/gizlilik         gizlilik politikası (oturumsuz)
 
 function parse() {
   const parts = window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'davet' && parts[1]) return { name: 'invite', code: parts[1] };
-  if (parts[0] === 'g' && parts[1]) return { name: 'group', groupId: parts[1], tab: parts[2] ?? 'mac' };
+  if (parts[0] === 'g' && parts[1]) {
+    return { name: 'group', groupId: parts[1], tab: parts[2] ?? 'mac', item: parts[3] ?? null };
+  }
+  if (parts[0] === 'gizlilik') return { name: 'privacy' };
   return { name: 'home' };
 }
 

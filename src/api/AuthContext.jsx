@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getToken, onUnauthorized, setToken } from './client';
+import { registerPush, unregisterPush } from './native';
 
 const AuthContext = createContext(null);
 
@@ -41,12 +42,31 @@ export function AuthProvider({ children }) {
   );
 
   const signOut = useCallback(async () => {
+    // Oturum belirteci hâlâ geçerliyken cihazı sil: bu telefona artık bildirim gitmesin.
+    await unregisterPush();
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
     setToken(null);
     setState({ loading: false, user: null, groups: [] });
   }, []);
 
-  const value = useMemo(() => ({ ...state, refresh, signIn, signOut }), [state, refresh, signIn, signOut]);
+  /** Hesabı kalıcı siler (şifre onayıyla). Hata fırlatırsa oturum açık kalır. */
+  const deleteAccount = useCallback(async (password) => {
+    await api('/me', { method: 'DELETE', body: { password } });
+    await unregisterPush({ server: false }); // sunucu cihaz kayıtlarını hesapla birlikte sildi
+    setToken(null);
+    setState({ loading: false, user: null, groups: [] });
+  }, []);
+
+  // Mobil uygulamada: oturum açık ve en az bir grup varken bildirim izni istenir (bir kez).
+  const hasGroups = state.groups.length > 0;
+  useEffect(() => {
+    if (state.user && hasGroups) registerPush();
+  }, [state.user, hasGroups]);
+
+  const value = useMemo(
+    () => ({ ...state, refresh, signIn, signOut, deleteAccount }),
+    [state, refresh, signIn, signOut, deleteAccount],
+  );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

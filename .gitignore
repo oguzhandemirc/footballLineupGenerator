@@ -26,3 +26,10 @@ dist-ssr
 # Ortam ve yerel veri
 .env
 data/
+
+# Mobil: Firebase ayar dosyaları (docs/MOBIL.md), imza anahtarları
+ios/App/App/GoogleService-Info.plist
+android/app/google-services.json
+*.keystore
+*.jks
+android/key.properties

@@ -76,3 +76,11 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+@layer utilities {
+  /* Sayfa üst boşluğu: telefonda çentik/durum çubuğunun altından başlar (uygulama ve ana ekran PWA'sı).
+     Normal tarayıcıda env() 0 olur, boşluk eskisi gibi 1.25rem kalır. */
+  .pt-safe {
+    padding-top: calc(1.25rem + env(safe-area-inset-top, 0px));
+  }
+}

@@ -6,6 +6,7 @@ import { AuthScreen } from './screens/AuthScreen';
 import { GroupScreen } from './screens/GroupScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { InviteScreen } from './screens/InviteScreen';
+import { PrivacyScreen } from './screens/PrivacyScreen';
 
 function Routes() {
   const { loading, user } = useAuth();
@@ -21,14 +22,18 @@ function Routes() {
 
   let screen;
   let key;
-  if (route.name === 'invite') {
+  if (route.name === 'privacy') {
+    // Mağazalar için oturumsuz açılır.
+    screen = <PrivacyScreen />;
+    key = 'privacy';
+  } else if (route.name === 'invite') {
     screen = user ? <InviteScreen code={route.code} /> : <AuthScreen inviteCode={route.code} />;
     key = `invite-${Boolean(user)}`;
   } else if (!user) {
     screen = <AuthScreen />;
     key = 'auth';
   } else if (route.name === 'group') {
-    screen = <GroupScreen groupId={route.groupId} tab={route.tab} />;
+    screen = <GroupScreen groupId={route.groupId} tab={route.tab} item={route.item} />;
     key = `group-${route.groupId}`;
   } else {
     screen = <HomeScreen />;

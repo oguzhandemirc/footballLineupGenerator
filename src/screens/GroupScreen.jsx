@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { useCallback, useMemo, useState } from 'react';
+import { SoundToggle } from '../components/SoundToggle';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useGroup } from '../api/useGroup';
 import { EmptyGoal } from '../components/art';
 import { Button, Empty, Icon, IconButton, Spinner, useToast } from '../components/ui';
@@ -18,13 +19,23 @@ const TABS = [
   { id: 'grup', label: 'Grup', icon: 'cog' },
 ];
 
-export function GroupScreen({ groupId, tab }) {
+export function GroupScreen({ groupId, tab, item }) {
   const { group, error, live, run, setGroup, reload } = useGroup(groupId);
   const toast = useToast();
   const [detailId, setDetailId] = useState(null);
   /** Başlık satırındaki yuva: Maç sekmesi maç seçicisini buraya çizer. */
   const [headerSlot, setHeaderSlot] = useState(null);
   const active = TABS.some((t) => t.id === tab) ? tab : 'mac';
+
+  // #/g/<id>/gecmis/<maç> (ör. puanlama bildirimi) maç ayrıntısını açar.
+  useEffect(() => {
+    if (active === 'gecmis' && item) setDetailId(item);
+  }, [active, item]);
+  const closeDetail = useCallback(() => {
+    setDetailId(null);
+    // Adresteki maç kimliğini geçmişe yeni kayıt eklemeden sil: aynı bağlantı yeniden açılabilsin.
+    if (active === 'gecmis' && item) window.location.replace(`#/g/${groupId}/gecmis`);
+  }, [active, item, groupId]);
 
   /** Hata mesajını bildirim olarak göster, sonra sunucudaki hale dön. */
   const safeRun = useCallback(
@@ -50,7 +61,7 @@ export function GroupScreen({ groupId, tab }) {
 
   if (error) {
     return (
-      <div className="mx-auto max-w-xl px-4 pt-5">
+      <div className="mx-auto max-w-xl px-4 pt-safe">
         <IconButton icon="back" label="Gruplarım" onClick={() => navigate('/')} />
         <Empty
           art={<EmptyGoal />}
@@ -78,9 +89,10 @@ export function GroupScreen({ groupId, tab }) {
   const ctx = { group, run: safeRun, setGroup, reload, playersById, openMatch: setDetailId };
 
   return (
-    <div className="mx-auto min-h-dvh max-w-6xl px-4 pb-36 pt-5 sm:px-6">
+    <div className="mx-auto min-h-dvh max-w-6xl px-4 pb-36 pt-safe sm:px-6">
       <header className="flex items-center gap-3">
         <IconButton icon="back" label="Gruplarım" onClick={() => navigate('/')} />
+        <SoundToggle size={40} />
         {/* Maç sekmesinde maç seçici aynı satıra gelir; grup adı o zaman daralır. */}
         <div className={`min-w-0 ${active === 'mac' ? 'max-w-[38%] shrink-0 sm:max-w-xs' : 'flex-1'}`}>
           <p className="truncate font-display text-xl font-bold uppercase leading-none" title={group.name}>
@@ -123,7 +135,7 @@ export function GroupScreen({ groupId, tab }) {
           transition={{ duration: 0.2 }}
           className="mt-6"
         >
-          {active === 'mac' && <MatchTab {...ctx} headerSlot={headerSlot} />}
+          {active === 'mac' && <MatchTab {...ctx} headerSlot={headerSlot} focusMatchId={item} />}
           {active === 'kadro' && <PlayersTab {...ctx} />}
           {active === 'gecmis' && <HistoryTab {...ctx} />}
           {active === 'tablo' && <TableTab {...ctx} />}
@@ -134,7 +146,7 @@ export function GroupScreen({ groupId, tab }) {
       <MatchDetailSheet
         groupId={group.id}
         matchId={detailId}
-        onClose={() => setDetailId(null)}
+        onClose={closeDetail}
         run={safeRun}
         version={group.version}
       />

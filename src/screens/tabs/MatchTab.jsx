@@ -12,6 +12,7 @@ import { BIB_COLORS, ROLES, ROLE_BY_ID, ROWS } from '../../lib/constants';
 import { WEEKDAYS, capitalize, fmtKickoff, fmtMinute, fmtNum, fmtSchedule, fmtWeekday } from '../../lib/format';
 import { arrangeTeam, balanceVerdict, swapSlots } from '../../lib/lineup';
 import { lineupText } from '../../lib/share';
+import { play } from '../../lib/sound';
 import { randomTeamName } from '../../lib/teamNames';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,15 +20,53 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const GRACE_MS = 3 * 60 * 60 * 1000;
 const isPast = (m) => m.startsAt != null && m.startsAt < Date.now() - GRACE_MS;
 
+// Başlama düdüğü bu cihazda her maç için en çok bir kez çalar.
+const KICKOFF_KEY = 'kadrom:kickoff-whistled';
+const MAX_TIMEOUT = 2 ** 31 - 1; // setTimeout üst sınırı (~24 gün)
+function kickoffWhistled(id) {
+  try {
+    return JSON.parse(window.localStorage.getItem(KICKOFF_KEY) || '[]').includes(id);
+  } catch {
+    return false;
+  }
+}
+function markKickoffWhistled(id) {
+  try {
+    const ids = JSON.parse(window.localStorage.getItem(KICKOFF_KEY) || '[]');
+    window.localStorage.setItem(KICKOFF_KEY, JSON.stringify([...ids.filter((x) => x !== id), id].slice(-20)));
+  } catch {
+    // depolama kapalıysa düdük yine en çok bir kez çalar (zamanlayıcı tek atımlık)
+  }
+}
+
+/** Maç ekranı açıkken başlama saati gelirse hakem düdüğü. */
+function useKickoffWhistle(match) {
+  const { id, startsAt } = match;
+  useEffect(() => {
+    if (!startsAt) return undefined;
+    const ms = startsAt - Date.now();
+    if (ms <= 0 || ms > MAX_TIMEOUT || kickoffWhistled(id)) return undefined;
+    const timer = setTimeout(() => {
+      if (kickoffWhistled(id)) return;
+      if (play('whistle')) markKickoffWhistled(id);
+    }, ms);
+    return () => clearTimeout(timer);
+  }, [id, startsAt]);
+}
+
 /** Grup bir oyuncu havuzu: farklı günlerde birden çok açık maç olabilir. Varsayılan: sıradaki. */
 function defaultMatch(matches) {
   return matches.find((m) => !isPast(m)) ?? matches[0] ?? null;
 }
 
 export function MatchTab(props) {
-  const { group, run, headerSlot } = props;
+  const { group, run, headerSlot, focusMatchId } = props;
   const toast = useToast();
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(focusMatchId ?? null);
+  // "Sonucu gir" bildirimi #/g/<grup>/mac/<maç> açar: o maç seçili gelsin.
+  useEffect(() => {
+    if (focusMatchId) setSelectedId(focusMatchId);
+  }, [focusMatchId]);
   const [newOpen, setNewOpen] = useState(false);
   const matches = group.matches ?? [];
   const match = matches.find((m) => m.id === selectedId) ?? defaultMatch(matches);
@@ -167,6 +206,15 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
     else el.removeAttribute('inert');
   }, [wide]);
   const statsById = useGroupStats(group);
+  useKickoffWhistle(match);
+  // Yeni kadro sahaya inerken tek bir kart sesi: başka yönetici kurayı çektiğinde ya da ilk kez kurulduğunda.
+  // Kurayı bu ekranda çeken için 'draw' sesi zaten açılışı çalar; ekran açılırken de ses yok.
+  const drawnAt = match.lineup?.meta?.drawnAt ?? null;
+  const seenDraw = useRef(drawnAt);
+  useEffect(() => {
+    if (!drawing && view === 'saha' && drawnAt && drawnAt !== seenDraw.current) play('cardFlip', { delay: 0.1 });
+    seenDraw.current = drawnAt;
+  }, [drawnAt, drawing, view]);
   const schedule = match.scheduleId ? group.schedules?.find((s) => s.id === match.scheduleId) : null;
   /** İyimser güncelleme: yalnız bu maçın kadrosunu değiştir. */
   const patchLineup = (lineup) =>
@@ -189,8 +237,11 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
   async function rsvp(playerId, going) {
     await run('PUT', `/matches/${match.id}/attendance/${playerId}`, { going });
     if (playerId === me.playerId) {
+      play(going === true ? 'join' : going === false ? 'leave' : 'tap');
       navigator.vibrate?.(10);
       toast(going === true ? 'Görüşürüz sahada' : going === false ? 'Gelemiyorsun, kaydettik' : 'Cevabın silindi');
+    } else {
+      play('tap'); // yönetici başkası adına işaretledi (katılım penceresindeki anahtar)
     }
   }
 
@@ -206,6 +257,8 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
     }
     if (match.lineup) setHistory((h) => [...h.slice(-9), match.lineup]);
     setDrawing(true);
+    // Ses kura ekranına göre ayarlı: 1.3 sn karıştırma, sonra açılış akoru.
+    const stopSound = play('draw');
     const started = Date.now();
     try {
       const result = balanceTeams(squad, { rules: group.rules ?? [], avoidKey: match.lineup?.meta?.key });
@@ -224,6 +277,11 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
       if (result.brokenRules.length) {
         toast(`${result.brokenRules.length} kurala uyulamadı: kurallar birbiriyle çelişiyor`, { tone: 'error', ms: 4000 });
       }
+    } catch (e) {
+      // Kura kaydedilemedi: açılış akoru çalmasın.
+      stopSound?.();
+      play('error');
+      throw e;
     } finally {
       setDrawing(false);
     }
@@ -355,6 +413,7 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
             onSet={rsvp}
             onSwap={async (inId, outId) => {
               await run('POST', `/matches/${match.id}/attendance/swap`, { in: inId, out: outId });
+              play('swap');
               toast(`${playersById[inId]?.name} kadroya girdi, ${playersById[outId]?.name} yedeğe geçti`);
             }}
             onAdd={async (body) => {
@@ -496,6 +555,8 @@ function MatchView({ group, run, setGroup, playersById, openMatch, match }) {
           playersById={playersById}
           onSubmit={async (body) => {
             await run('POST', `/matches/${match.id}/result`, body);
+            play('finalWhistle');
+            if (body.scoreA + body.scoreB > 0) play('goal', { delay: 1.15 });
             toast('Sonuç kaydedildi. Oyuncular artık birbirini puanlayabilir.');
           }}
         />

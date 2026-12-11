@@ -49,7 +49,7 @@ export function InviteScreen({ code }) {
   }
 
   return (
-    <div className="mx-auto min-h-dvh max-w-xl px-4 pb-16 pt-5 sm:px-6">
+    <div className="mx-auto min-h-dvh max-w-xl px-4 pb-16 pt-safe sm:px-6">
       <IconButton icon="back" label="Geri" onClick={() => navigate('/')} />
       {!invite ? (
         <div className="grid h-64 place-items-center text-lime-400">

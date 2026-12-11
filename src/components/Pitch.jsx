@@ -14,6 +14,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BIB_BY_ID, ROWS } from '../lib/constants';
 import { isOffPosition, parseSlotId, slotId } from '../lib/lineup';
 import { NO_STATS } from '../api/useGroupStats';
+import { play } from '../lib/sound';
 import { PlayerCard } from './PlayerCard';
 
 // Saha iki yönde çizilir:
@@ -275,8 +276,12 @@ export function Pitch({ lineup, playersById, editable = false, onSwap, mvpId, go
   }, []);
 
   const tap = (ref) => {
-    if (!selected) return setSelected(ref);
+    if (!selected) {
+      play('tap');
+      return setSelected(ref);
+    }
     if (slotId(selected) === slotId(ref)) return setSelected(null);
+    play('swap');
     onSwap?.(selected, ref);
     setSelected(null);
   };
@@ -295,6 +300,7 @@ export function Pitch({ lineup, playersById, editable = false, onSwap, mvpId, go
       onDragEnd={(e) => {
         setActiveId(null);
         if (e.over && e.over.id !== e.active.id) {
+          play('swap');
           onSwap?.(parseSlotId(e.active.id), parseSlotId(e.over.id));
           navigator.vibrate?.(8);
         }

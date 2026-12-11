@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#070708" />
+    <title>Kadrom: bağlantı yok</title>
+    <!-- Mobil uygulama kadrom.com.tr'ye ulaşamazsa bu sayfayı gösterir (capacitor.config.ts → server.errorPath). -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #070708; color: #f4f4f5; font-family: -apple-system, system-ui, sans-serif; }
+      main { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; box-sizing: border-box; text-align: center; }
+      h1 { margin: 0; font-size: 40px; line-height: 1; text-transform: uppercase; font-weight: 800; letter-spacing: -0.01em; }
+      p { margin: 0; max-width: 320px; color: #a1a1aa; line-height: 1.5; }
+      a { margin-top: 8px; display: inline-block; padding: 14px 28px; border-radius: 999px; background: #d2ff3c; color: #070708; font-weight: 700; text-decoration: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" rx="16" fill="#151517" />
+        <path d="M20 14l8-4c1.5 3 6.5 3 8 0l8 4 10 8-5 9-5-3v24H20V28l-5 3-5-9z" fill="#D2FF3C" />
+      </svg>
+      <h1>Sahaya ulaşamadık</h1>
+      <p>İnternet bağlantın yok gibi görünüyor. Bağlantını kontrol edip tekrar dene.</p>
+      <a href="https://kadrom.com.tr/">Tekrar dene</a>
+    </main>
+  </body>
+</html>

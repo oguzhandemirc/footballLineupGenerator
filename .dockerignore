@@ -5,3 +5,6 @@ data
 .env
 *.log
 docs
+ios
+android
+assets

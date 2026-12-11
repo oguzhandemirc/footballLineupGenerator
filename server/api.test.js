@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { createPool, migrate } from './db.js';
+import { runNotifications } from './notify.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL ?? 'postgres://localhost/kadrom_test';
 
@@ -702,5 +703,207 @@ describe('maç kuralları (kurucu ayarları)', () => {
     await api('PUT', `/api/groups/${gid}/matches/${nid}/lineup`, { token: owner, body: { lineup } });
     const d = (await api('GET', `/api/groups/${gid}/matches/${nid}`, { token: owner })).data;
     expect(d.players.find((p) => p.id === pid.Ahmet).score).toBe(55);
+  });
+});
+
+describe('mobil: cihazlar ve maç sonrası bildirimler', () => {
+  let owner;
+  let p1; // cihazı var
+  let p2; // cihazı yok
+  let gid;
+  let matchId;
+  let ids; // [owner, p1, p2, hesapsız]
+  const sent = [];
+  const fakePush = {
+    enabled: true,
+    async send(token, n) {
+      sent.push({ token, ...n });
+      return token === 'olu-belirtec' ? { ok: false, unregistered: true } : { ok: true };
+    },
+  };
+  const run = async () => {
+    sent.length = 0;
+    await runNotifications(pool, fakePush, { log: () => {} });
+    return sent.map((s) => [s.token, s.title]);
+  };
+
+  beforeAll(async () => {
+    owner = await register('bildirimci');
+    p1 = await register('oyuncu1');
+    p2 = await register('oyuncu2');
+    gid = (await api('POST', '/api/groups', { token: owner, body: { name: 'Cuma Maçı', score: 70 } })).data.id;
+    const inv = (await api('POST', `/api/groups/${gid}/invites`, { token: owner, body: { ttlMinutes: 60 } })).data;
+    for (const t of [p1, p2]) await api('POST', `/api/invites/${inv.code}/join`, { token: t, body: { role: 'her' } });
+    const v = (
+      await api('POST', `/api/groups/${gid}/players`, { token: owner, body: { name: 'Telefoncu', score: 60, role: 'her' } })
+    ).data;
+    const pidOf = (name) => v.players.find((p) => (v.members.find((x) => x.playerId === p.id)?.displayName ?? p.name) === name).id;
+    ids = ['bildirimci', 'oyuncu1', 'oyuncu2', 'Telefoncu'].map(pidOf);
+    const created = await api('POST', `/api/groups/${gid}/matches`, {
+      token: owner,
+      body: { startsAt: Date.now() + 86400000, capacity: 14 },
+    });
+    matchId = created.data.matches[0].id;
+    await api('PUT', `/api/groups/${gid}/matches/${matchId}/lineup`, {
+      token: owner,
+      body: {
+        lineup: {
+          teams: [
+            { name: 'A', color: 'mavi', slots: { gk: [ids[0]], def: [], att: [ids[1]] } },
+            { name: 'B', color: 'sari', slots: { gk: [ids[2]], def: [], att: [ids[3]] } },
+          ],
+          meta: {},
+        },
+      },
+    });
+  });
+
+  it('cihaz kaydı: oturum ister, platform doğrulanır, başka hesaba geçer, yalnız sahibi siler', async () => {
+    expect((await api('POST', '/api/me/devices', { body: { token: 'x', platform: 'ios' } })).status).toBe(401);
+    expect((await api('POST', '/api/me/devices', { token: p1, body: { token: 'x', platform: 'windows' } })).status).toBe(400);
+    expect((await api('POST', '/api/me/devices', { token: p1, body: { token: '', platform: 'ios' } })).status).toBe(400);
+
+    // Aynı telefon önce p2 ile, sonra p1 ile giriş yaptı.
+    expect((await api('POST', '/api/me/devices', { token: p2, body: { token: 'tel-1:abc', platform: 'android' } })).status).toBe(200);
+    expect((await api('POST', '/api/me/devices', { token: p1, body: { token: 'tel-1:abc', platform: 'android' } })).status).toBe(200);
+    const owners = async (tok) => (await pool.query('SELECT user_id FROM devices WHERE token = $1', [tok])).rows;
+    expect(await owners('tel-1:abc')).toHaveLength(1);
+
+    await api('POST', '/api/me/devices', { token: owner, body: { token: 'kaptan-ios', platform: 'ios' } });
+    await api('POST', '/api/me/devices', { token: owner, body: { token: 'olu-belirtec', platform: 'ios' } });
+    // Başkasının belirtecini silemez.
+    await api('DELETE', `/api/me/devices/${encodeURIComponent('tel-1:abc')}`, { token: p2 });
+    expect(await owners('tel-1:abc')).toHaveLength(1);
+    await api('POST', '/api/me/devices', { token: p1, body: { token: 'gecici', platform: 'ios' } });
+    expect((await api('DELETE', '/api/me/devices/gecici', { token: p1 })).status).toBe(200);
+    expect(await owners('gecici')).toHaveLength(0);
+  });
+
+  it('sonucu girilmemiş maç yöneticiye, puanlama oynayanlara bir kez gider; ölü belirteç silinir', async () => {
+    // Henüz zamanı gelmedi.
+    expect(await run()).toEqual([]);
+
+    // Maç 2 saat önce başladı, sonuç yok → yalnız yöneticiye (iki cihazına) "sonucu gir".
+    await pool.query(`UPDATE matches SET starts_at = now() - interval '2 hours' WHERE id = $1`, [matchId]);
+    expect((await run()).sort()).toEqual([
+      ['kaptan-ios', 'Cuma Maçı · Maç bitti mi?'],
+      ['olu-belirtec', 'Cuma Maçı · Maç bitti mi?'],
+    ]);
+    expect(sent[0].data.path).toBe(`/g/${gid}/mac/${matchId}`);
+    // Geçersiz belirteç silindi; ikinci çalıştırmada tekrar gitmez.
+    expect((await pool.query(`SELECT 1 FROM devices WHERE token = 'olu-belirtec'`)).rows).toHaveLength(0);
+    expect(await run()).toEqual([]);
+
+    await api('POST', `/api/groups/${gid}/matches/${matchId}/result`, { token: owner, body: { scoreA: 2, scoreB: 1 } });
+    expect(await run()).toEqual([]); // 20 dakika dolmadı
+    await pool.query(`UPDATE matches SET played_at = now() - interval '25 minutes' WHERE id = $1`, [matchId]);
+    const rate = await run();
+    expect(rate.sort()).toEqual([
+      ['kaptan-ios', 'Cuma Maçı · Maç bitti!'],
+      ['tel-1:abc', 'Cuma Maçı · Maç bitti!'],
+    ]);
+    expect(sent[0].data.path).toBe(`/g/${gid}/gecmis/${matchId}`);
+    expect(await run()).toEqual([]);
+
+    // oyuncu1 herkesi puanladı; ertesi gün hatırlatma yalnız kaptana.
+    await api('PUT', `/api/groups/${gid}/matches/${matchId}/ratings`, {
+      token: p1,
+      body: { ratings: { [ids[0]]: 7, [ids[2]]: 8, [ids[3]]: 6 } },
+    });
+    await pool.query(`UPDATE matches SET played_at = now() - interval '24 hours 5 minutes' WHERE id = $1`, [matchId]);
+    expect(await run()).toEqual([['kaptan-ios', 'Cuma Maçı · Puanın eksik']]);
+    expect(await run()).toEqual([]);
+  });
+
+  it('gönderim kapalıysa (FCM ayarı yok) hiçbir şey yapmaz', async () => {
+    expect(await runNotifications(pool, { enabled: false, send: () => { throw new Error('çağrılmamalı'); } })).toBe(0);
+  });
+});
+
+describe('hesabı silme', () => {
+  const webp =
+    'data:image/webp;base64,UklGRkAAAABXRUJQVlA4IDQAAADwAQCdASoBAAEAAQAcJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAAAAAAAAA==';
+  const del = (token, password) => api('DELETE', '/api/me', { token, body: { password } });
+
+  it('şifre doğrulanır; oturum düşmez', async () => {
+    const t = await register('silinecek0');
+    const r = await del(t, 'yanlis');
+    expect(r.status).toBe(403);
+    expect(r.data.code).toBe('wrong_password');
+    expect((await api('GET', '/api/me', { token: t })).status).toBe(200);
+  });
+
+  it('kurduğu grup yöneticiye devredilir, oyuncu kaydı ve maç geçmişi kalır; oturum, cihaz, fotoğraf silinir', async () => {
+    const owner = await register('silinecek');
+    const early = await register('eskiuye');
+    const admin2 = await register('yonetici2');
+    const gid = (await api('POST', '/api/groups', { token: owner, body: { name: 'Devir Maçı', score: 70 } })).data.id;
+    const inv = (await api('POST', `/api/groups/${gid}/invites`, { token: owner, body: { ttlMinutes: 60 } })).data;
+    await api('POST', `/api/invites/${inv.code}/join`, { token: early, body: { role: 'her' } });
+    await api('POST', `/api/invites/${inv.code}/join`, { token: admin2, body: { role: 'her' } });
+    let v = (await api('GET', `/api/groups/${gid}`, { token: owner })).data;
+    const admin2Uid = v.members.find((x) => x.displayName === 'yonetici2').userId;
+    await api('PATCH', `/api/groups/${gid}/members/${admin2Uid}`, { token: owner, body: { role: 'admin' } });
+    const ownerPid = v.me.playerId;
+    const otherPid = v.players.find((p) => p.id !== ownerPid).id;
+
+    // Oynanmış bir maç: geçmişte kurucunun adı kalmalı.
+    const mid = (await api('POST', `/api/groups/${gid}/matches`, { token: owner, body: {} })).data.matches[0].id;
+    await api('PUT', `/api/groups/${gid}/matches/${mid}/lineup`, {
+      token: owner,
+      body: {
+        lineup: {
+          teams: [
+            { name: 'A', color: 'mavi', slots: { gk: [ownerPid], def: [], att: [] } },
+            { name: 'B', color: 'sari', slots: { gk: [otherPid], def: [], att: [] } },
+          ],
+          meta: {},
+        },
+      },
+    });
+    await api('POST', `/api/groups/${gid}/matches/${mid}/result`, { token: owner, body: { scoreA: 1, scoreB: 0 } });
+
+    const photoId = (await api('PUT', '/api/me/photo', { token: owner, body: { image: webp } })).data.user.photoId;
+    await api('POST', '/api/me/devices', { token: owner, body: { token: 'silinecek-tel', platform: 'ios' } });
+    const ownerUid = (await api('GET', '/api/me', { token: owner })).data.user.id;
+    // Tek başına kurduğu ikinci grup silinir.
+    const solo = (await api('POST', '/api/groups', { token: owner, body: { name: 'Yalnız Grup' } })).data.id;
+
+    expect((await del(owner, 'gizli123')).status).toBe(200);
+
+    expect((await api('GET', '/api/me', { token: owner })).status).toBe(401);
+    expect((await api('POST', '/api/auth/login', { body: { username: 'silinecek', password: 'gizli123' } })).status).toBe(401);
+    const left = async (sql, params) => (await pool.query(sql, params)).rows.length;
+    expect(await left('SELECT 1 FROM devices WHERE user_id = $1', [ownerUid])).toBe(0);
+    expect(await left('SELECT 1 FROM sessions WHERE user_id = $1', [ownerUid])).toBe(0);
+    expect(await left('SELECT 1 FROM photos WHERE id = $1', [photoId])).toBe(0);
+    expect(await left('SELECT 1 FROM groups WHERE id = $1', [solo])).toBe(0);
+
+    // Grup en eski yöneticiye geçti (üye "eskiuye" daha önce katılsa da).
+    v = (await api('GET', `/api/groups/${gid}`, { token: admin2 })).data;
+    expect(v.me.isOwner).toBe(true);
+    expect(v.me.isAdmin).toBe(true);
+    expect(v.members.map((x) => x.displayName).sort()).toEqual(['eskiuye', 'yonetici2']);
+    // Oyuncu kaydı hesapsız oyuncu olarak kalır; maç geçmişi bozulmaz.
+    expect(v.players.some((p) => p.id === ownerPid)).toBe(true);
+    const d = (await api('GET', `/api/groups/${gid}/matches/${mid}`, { token: admin2 })).data;
+    expect(d.players.some((p) => p.id === ownerPid)).toBe(true);
+    // Açtığı davet hâlâ geçerli.
+    const late = await register('gecgelen');
+    expect((await api('POST', `/api/invites/${inv.code}/join`, { token: late, body: { role: 'her' } })).status).toBe(200);
+  });
+
+  it('yönetici yoksa en eski üyeye devredilir', async () => {
+    const owner = await register('silinecek2');
+    const first = await register('ilkuye');
+    const second = await register('ikinciuye');
+    const gid = (await api('POST', '/api/groups', { token: owner, body: { name: 'Sıra Maçı' } })).data.id;
+    const inv = (await api('POST', `/api/groups/${gid}/invites`, { token: owner, body: { ttlMinutes: 60 } })).data;
+    await api('POST', `/api/invites/${inv.code}/join`, { token: first, body: {} });
+    await api('POST', `/api/invites/${inv.code}/join`, { token: second, body: {} });
+    expect((await del(owner, 'gizli123')).status).toBe(200);
+    const v = (await api('GET', `/api/groups/${gid}`, { token: first })).data;
+    expect(v.me.isOwner).toBe(true);
+    expect(v.me.isAdmin).toBe(true);
   });
 });

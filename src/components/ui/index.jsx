@@ -251,10 +251,18 @@ export function Sheet({ open, onClose, title, kicker, children, footer, wide, ta
                 <IconButton icon="x" label="Kapat" onClick={onClose} size={40} />
               </div>
             </div>
-            <div className="flex-1 overflow-y-auto px-6 pb-6 pt-2" onPointerDownCapture={(e) => e.stopPropagation()}>
+            <div
+              className={cx(
+                'flex-1 overflow-y-auto px-6 pt-2',
+                footer ? 'pb-6' : 'pb-[max(1.5rem,env(safe-area-inset-bottom))]',
+              )}
+              onPointerDownCapture={(e) => e.stopPropagation()}
+            >
               {children}
             </div>
-            {footer && <div className="border-t border-ink-700 px-6 py-4">{footer}</div>}
+            {footer && (
+              <div className="border-t border-ink-700 px-6 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4">{footer}</div>
+            )}
           </motion.div>
         </motion.div>
       )}
@@ -277,7 +285,7 @@ export function ToastProvider({ children }) {
     <ToastContext.Provider value={push}>
       {children}
       <div
-        className="pointer-events-none fixed inset-x-0 top-3 z-[60] flex flex-col items-center gap-2 px-4"
+        className="pointer-events-none fixed inset-x-0 top-[calc(0.75rem+env(safe-area-inset-top))] z-[60] flex flex-col items-center gap-2 px-4"
         aria-live="polite"
       >
         <AnimatePresence>

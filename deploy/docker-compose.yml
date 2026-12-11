@@ -1,7 +1,9 @@
 # Fzt sunucusu (Traefik + paylaşılan postgres konteyneri) için.
 # Sunucuda: /opt/stack/apps/kadrom içinde repo klonu; bu dosya oradan çalıştırılır:
 #   docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
-# .env (repoda değil): DATABASE_URL, KADROM_DOMAIN, KADROM_DOMAIN_WWW (isteğe bağlı)
+# .env (repoda değil): DATABASE_URL, KADROM_DOMAIN, KADROM_DOMAIN_WWW (isteğe bağlı),
+#   FCM_SERVICE_ACCOUNT_B64 (isteğe bağlı; push bildirimi, docs/MOBIL.md). Yoksa bildirim gönderilmez.
+# env_file: ../.env, .env içindeki tüm değişkenleri konteynere aktarır; FCM için ayrı satır gerekmez.
 
 name: kadrom
 

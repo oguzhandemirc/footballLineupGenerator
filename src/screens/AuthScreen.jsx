@@ -133,6 +133,11 @@ export function AuthScreen({ inviteCode }) {
             {mode === 'register' ? 'Hesap aç' : 'Giriş yap'}
           </Button>
         </form>
+        <p className="mt-4 text-center text-sm text-ink-400">
+          <a href="#/gizlilik" className="underline underline-offset-4 hover:text-ink-200">
+            Gizlilik politikası
+          </a>
+        </p>
       </div>
     </div>
   );
